@@ -180,4 +180,27 @@ class ZealotBotLogicTest {
 		assertEquals("1:05", ZealotStats.duration(65_000L));
 		assertEquals("1:01:05", ZealotStats.duration(3_665_000L));
 	}
+
+	static Stream<Arguments> specialMeleeCases() {
+		return Stream.of(
+				// type, dist, los, crosshairOnTarget, angErr, now, readyAt -> expected
+				Arguments.of(ZealotType.SPECIAL, 3.0, true, true, 15.0, 1_000L, 900L, true),
+				Arguments.of(ZealotType.SPECIAL, 3.5, true, false, 6.0, 1_000L, 1_000L, true),
+				Arguments.of(ZealotType.SPECIAL, 3.5, true, false, 20.0, 1_000L, 900L, false),
+				Arguments.of(ZealotType.SPECIAL, 5.0, true, false, 1.0, 1_000L, 900L, false),
+				Arguments.of(ZealotType.SPECIAL, 3.0, false, true, 1.0, 1_000L, 900L, false),
+				Arguments.of(ZealotType.SPECIAL, 3.0, true, true, 1.0, 800L, 900L, false),
+				Arguments.of(ZealotType.NORMAL, 2.5, true, true, 0.0, 1_000L, 900L, false),
+				Arguments.of(ZealotType.BRUISER, 2.5, true, true, 0.0, 1_000L, 900L, false));
+	}
+
+	@ParameterizedTest
+	@MethodSource("specialMeleeCases")
+	void specialZealotTriggersLeftClickMeleeInReach(ZealotType type, double dist, boolean los,
+			boolean crosshairOnTarget, double angErr, long now, long readyAt, boolean expected) {
+		Candidate c = cand(7, type, 0, dist, dist, 0.0, los);
+		assertEquals(expected, ZealotController.canSpecialMelee(c, crosshairOnTarget, angErr, now, readyAt));
+		assertTrue(ZealotController.approachStopDistance(ZealotType.SPECIAL)
+				< ZealotController.approachStopDistance(ZealotType.NORMAL));
+	}
 }

@@ -60,6 +60,14 @@ public final class ZealotController {
 	private static final long RECOVERY_DURATION_MS = 450L;
 	/** Give up on a single target if we stayed locked on it for > 6 s without killing it. */
 	private static final long TARGET_TIMEOUT_MS = 6_000L;
+	/** Give Special Zealots extra chase/finish time so Summoning Eyes aren't dropped. */
+	private static final long SPECIAL_TARGET_TIMEOUT_MS = 12_000L;
+	/** Stop distance when approaching normal Zealots vs Special Zealots (melee reach). */
+	private static final double NORMAL_APPROACH_STOP_DIST = 5.0;
+	private static final double SPECIAL_MELEE_STOP_DIST = 2.2;
+	/** Fallback center-to-center melee distance when closing on a Special Zealot. */
+	private static final double SPECIAL_MELEE_RANGE = 3.8;
+	private static final double SPECIAL_MELEE_AIM_TOLERANCE_DEG = 12.0;
 	/** Passive ESP scan interval when the bot is idle (ticks). */
 	private static final int IDLE_ESP_SCAN_TICKS = 5;
 
@@ -87,6 +95,7 @@ public final class ZealotController {
 	// Weapon & cast cadence
 	private long lastCastMs;
 	private long nextCastJitterMs;
+	private long nextSpecialMeleeReadyMs;
 	private long lastWeaponCooldownMs = WeaponLoreParser.DEFAULT_WEAPON_COOLDOWN_MS;
 	private int targetId = -1;
 	private long targetAcquiredAtMs;
@@ -96,6 +105,7 @@ public final class ZealotController {
 	// Scheduled START_CLIENT_TICK actions (executed before vanilla handleKeybinds)
 	private int queuedSlot = -1;
 	private boolean queuedUseClick;
+	private boolean queuedAttackClick;
 
 	// Warp sub-state machine
 	private int warpClicksRemaining;
@@ -185,9 +195,11 @@ public final class ZealotController {
 		pendingCastTargets.clear();
 		lastCastMs = 0L;
 		nextCastJitterMs = 0L;
+		nextSpecialMeleeReadyMs = 0L;
 		lastWeaponCooldownMs = resolveWeaponCooldownMs(weapon);
 		queuedSlot = wSlot;
 		queuedUseClick = false;
+		queuedAttackClick = false;
 		warpClicksRemaining = 0;
 		warpTickCountdown = 0;
 		warpReturning = false;
@@ -215,6 +227,7 @@ public final class ZealotController {
 		pendingCastTargets.clear();
 		queuedSlot = -1;
 		queuedUseClick = false;
+		queuedAttackClick = false;
 		warpClicksRemaining = 0;
 		warpReturning = false;
 
@@ -235,11 +248,12 @@ public final class ZealotController {
 		AlertMonitor.onMacroStopped(mc, "Zealot Bot", stopReason, StopReasons.display(stopReason));
 	}
 
-	/** START_CLIENT_TICK: selects hotbar slot and queues vanilla right-click before handleKeybinds. */
+	/** START_CLIENT_TICK: selects hotbar slot and queues vanilla clicks before handleKeybinds. */
 	public void tickStart(Minecraft mc) {
 		if (!active || mc == null || mc.player == null || mc.options == null) {
 			queuedSlot = -1;
 			queuedUseClick = false;
+			queuedAttackClick = false;
 			return;
 		}
 		if (mc.screen != null) {
@@ -255,6 +269,13 @@ public final class ZealotController {
 			InputConstants.Key useKey = KeyMappingHelper.getBoundKeyOf(mc.options.keyUse);
 			if (useKey != null && useKey.getValue() >= 0) {
 				KeyMapping.click(useKey);
+			}
+		}
+		if (queuedAttackClick) {
+			queuedAttackClick = false;
+			InputConstants.Key attackKey = KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack);
+			if (attackKey != null && attackKey.getValue() >= 0) {
+				KeyMapping.click(attackKey);
 			}
 		}
 	}
@@ -319,10 +340,13 @@ public final class ZealotController {
 			targetId = -1;
 			currentTarget = null;
 		} else {
+			long timeoutMs = target.type() == ZealotType.SPECIAL
+					? SPECIAL_TARGET_TIMEOUT_MS
+					: TARGET_TIMEOUT_MS;
 			if (target.entityId() != targetId) {
 				targetId = target.entityId();
 				targetAcquiredAtMs = now;
-			} else if (now - targetAcquiredAtMs > TARGET_TIMEOUT_MS) {
+			} else if (now - targetAcquiredAtMs > timeoutMs) {
 				selector.ignore(target.entityId(), now);
 				MacroLogger.get().detail("ZEALOT_TARGET_TIMEOUT id=" + target.entityId());
 				target = null;
@@ -382,14 +406,15 @@ public final class ZealotController {
 		ZealotSteering.Plan steer = ZealotSteering.steerAroundObstacles(mc, goalYaw);
 		double moveYaw = steer.steeredYaw();
 
-		// 6. Camera target: aim directly at shootable Zealot when ready/nearly ready to cast,
+		// 6. Camera target: aim directly at shootable Zealot when ready/nearly ready to cast
+		//    (and always keep crosshair locked on Special Zealots for melee follow-ups),
 		//    otherwise look naturally along the travel path (smooth Dragon's Nest feel!).
 		boolean shootable = target != null && target.lineOfSight()
 				&& target.distance() <= settings.getWeaponRange();
 		boolean castAlmostReady = now >= lastCastMs + lastWeaponCooldownMs + nextCastJitterMs - 300L;
 		double desiredCamYaw;
 		double desiredCamPitch;
-		if (shootable && castAlmostReady) {
+		if (shootable && (castAlmostReady || target.type() == ZealotType.SPECIAL)) {
 			desiredCamYaw = target.yaw();
 			desiredCamPitch = target.pitch();
 		} else if (target != null && target.distance() <= settings.getWeaponRange() * 1.15 && target.lineOfSight()) {
@@ -403,7 +428,9 @@ public final class ZealotController {
 		aim.applyToPlayer(mc, desiredCamYaw, desiredCamPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
 
 		// 7. Run-and-gun movement: keep moving smoothly toward target/roam while aiming!
-		boolean shouldMove = target == null || target.horizontalDist() > 5.0 || !target.lineOfSight();
+		//    Close into melee reach for Special Zealots so left-click attacks land reliably.
+		double stopDist = target != null ? approachStopDistance(target.type()) : NORMAL_APPROACH_STOP_DIST;
+		boolean shouldMove = target == null || target.horizontalDist() > stopDist || !target.lineOfSight();
 		if (shouldMove) {
 			MoveWant move = ZealotSteering.wasdForHeading(moveYaw, player.getYRot(), steer.needsJump());
 			input.apply(mc, move);
@@ -413,34 +440,51 @@ public final class ZealotController {
 			resetStuckBaseline(player, now);
 		}
 
-		// 8. Fire Slot 1 weapon if off cooldown, in range, clear LOS, and aligned within homing cone
-		if (shootable && player.getInventory().getSelectedSlot() == weaponSlotIdx
-				&& now >= lastCastMs + lastWeaponCooldownMs + nextCastJitterMs) {
-			double yawErr = Math.abs(RotationMath.yawDelta(target.yaw(), player.getYRot()));
-			double pitchErr = Math.abs(target.pitch() - player.getXRot());
-			double angErr = Math.hypot(yawErr, pitchErr);
-			if (angErr <= settings.getAimToleranceDeg()) {
-				queuedUseClick = true;
-				lastCastMs = now;
-				// Natural +20..+110 ms human cast jitter on top of cooldown
-				nextCastJitterMs = 20L + random.nextInt(91);
-				pendingCastTargets.clear();
-				pendingCastTargets.add(target.entityId());
-				double trackRadiusSq = Math.pow(settings.getClusterRadius() + 2.0, 2.0);
-				for (Candidate other : sel.evaluated()) {
-					if (other.entityId() == target.entityId()) continue;
-					double dx = other.x() - target.x();
-					double dy = other.y() - target.y();
-					double dz = other.z() - target.z();
-					if (dx * dx + dy * dy + dz * dz <= trackRadiusSq) {
-						pendingCastTargets.add(other.entityId());
-					}
+		// 8. Fire Slot 1 right-click ability if off cooldown, in range, clear LOS, and aligned
+		boolean holdingWeapon = player.getInventory().getSelectedSlot() == weaponSlotIdx;
+		double targetAngErr = target != null
+				? Math.hypot(Math.abs(RotationMath.yawDelta(target.yaw(), player.getYRot())),
+						Math.abs(target.pitch() - player.getXRot()))
+				: Double.POSITIVE_INFINITY;
+		if (shootable && holdingWeapon
+				&& now >= lastCastMs + lastWeaponCooldownMs + nextCastJitterMs
+				&& targetAngErr <= settings.getAimToleranceDeg()) {
+			queuedUseClick = true;
+			lastCastMs = now;
+			// Natural +20..+110 ms human cast jitter on top of cooldown
+			nextCastJitterMs = 20L + random.nextInt(91);
+			pendingCastTargets.clear();
+			pendingCastTargets.add(target.entityId());
+			double trackRadiusSq = Math.pow(settings.getClusterRadius() + 2.0, 2.0);
+			for (Candidate other : sel.evaluated()) {
+				if (other.entityId() == target.entityId()) continue;
+				double dx = other.x() - target.x();
+				double dy = other.y() - target.y();
+				double dz = other.z() - target.z();
+				if (dx * dx + dy * dy + dz * dz <= trackRadiusSq) {
+					pendingCastTargets.add(other.entityId());
 				}
+			}
+			pendingCastAtMs = now;
+			stats.recordCast();
+			MacroLogger.get().detail(String.format(Locale.ROOT,
+					"ZEALOT_CAST id=%d dist=%.1f cluster=%d err=%.1f",
+					target.entityId(), target.distance(), target.clusterSize(), targetAngErr));
+			return;
+		}
+
+		// 8b. For Special Zealots, also send vanilla left-click melee hits once in reach
+		if (target != null && holdingWeapon) {
+			boolean crosshairOnTarget = mc.crosshairPickEntity != null
+					&& mc.crosshairPickEntity.getId() == target.entityId();
+			if (canSpecialMelee(target, crosshairOnTarget, targetAngErr, now, nextSpecialMeleeReadyMs)) {
+				queuedAttackClick = true;
+				nextSpecialMeleeReadyMs = now + 115L + random.nextInt(65);
+				pendingCastTargets.add(target.entityId());
 				pendingCastAtMs = now;
-				stats.recordCast();
 				MacroLogger.get().detail(String.format(Locale.ROOT,
-						"ZEALOT_CAST id=%d dist=%.1f cluster=%d err=%.1f",
-						target.entityId(), target.distance(), target.clusterSize(), angErr));
+						"ZEALOT_SPECIAL_MELEE id=%d dist=%.1f err=%.1f crosshair=%s",
+						target.entityId(), target.distance(), targetAngErr, crosshairOnTarget));
 				return;
 			}
 		}
@@ -576,6 +620,24 @@ public final class ZealotController {
 		if (active && stats.onChatMessage(raw)) {
 			MacroLogger.get().log("ZEALOT_SUMMONING_EYE total=" + stats.eyes());
 		}
+	}
+
+	static double approachStopDistance(ZealotType type) {
+		return type == ZealotType.SPECIAL ? SPECIAL_MELEE_STOP_DIST : NORMAL_APPROACH_STOP_DIST;
+	}
+
+	static boolean canSpecialMelee(Candidate target, boolean crosshairOnTarget,
+			double angErrDeg, long nowMs, long nextMeleeReadyMs) {
+		if (target == null || target.type() != ZealotType.SPECIAL || !target.lineOfSight()) {
+			return false;
+		}
+		if (nowMs < nextMeleeReadyMs) {
+			return false;
+		}
+		if (crosshairOnTarget) {
+			return true;
+		}
+		return target.distance() <= SPECIAL_MELEE_RANGE && angErrDeg <= SPECIAL_MELEE_AIM_TOLERANCE_DEG;
 	}
 
 	private long resolveWeaponCooldownMs(ItemStack stack) {
