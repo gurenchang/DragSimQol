@@ -6,8 +6,8 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 
 /**
- * Owns movement key presses (W/A/S/D/Sprint/Jump) for the Zealot Bot via {@link HeldKeySlot},
- * ensuring releases never overwrite keys the player is physically holding.
+ * Owns movement keys (W/A/S/D/Sprint/Jump) and optional short right-click weapon holds ({@code keyUse})
+ * for the Zealot Bot via {@link HeldKeySlot}, ensuring releases never overwrite keys the player physically holds.
  */
 public final class ZealotInputSession {
 	public record MoveWant(boolean forward, boolean backward, boolean left, boolean right,
@@ -23,6 +23,7 @@ public final class ZealotInputSession {
 	private final HeldKeySlot right = new HeldKeySlot();
 	private final HeldKeySlot sprint = new HeldKeySlot();
 	private final HeldKeySlot jump = new HeldKeySlot();
+	private final HeldKeySlot use = new HeldKeySlot();
 
 	public void apply(Minecraft mc, MoveWant want) {
 		if (mc == null || mc.options == null) return;
@@ -35,17 +36,28 @@ public final class ZealotInputSession {
 		applySlot(mc, jump, w.jump(), mc.options.keyJump);
 	}
 
-	public void releaseAll(Minecraft mc) {
-		if (mc == null || mc.options == null) {
-			clearAll();
-			return;
-		}
+	public void setUseHeld(Minecraft mc, boolean hold) {
+		if (mc == null || mc.options == null) return;
+		applySlot(mc, use, hold, mc.options.keyUse);
+	}
+
+	public void releaseMovement(Minecraft mc) {
+		if (mc == null || mc.options == null) return;
 		releaseSlot(mc, forward, mc.options.keyUp);
 		releaseSlot(mc, backward, mc.options.keyDown);
 		releaseSlot(mc, left, mc.options.keyLeft);
 		releaseSlot(mc, right, mc.options.keyRight);
 		releaseSlot(mc, sprint, mc.options.keySprint);
 		releaseSlot(mc, jump, mc.options.keyJump);
+	}
+
+	public void releaseAll(Minecraft mc) {
+		if (mc == null || mc.options == null) {
+			clearAll();
+			return;
+		}
+		releaseMovement(mc);
+		releaseSlot(mc, use, mc.options.keyUse);
 	}
 
 	public void clearAll() {
@@ -55,6 +67,7 @@ public final class ZealotInputSession {
 		right.clearOwnership();
 		sprint.clearOwnership();
 		jump.clearOwnership();
+		use.clearOwnership();
 	}
 
 	private static void applySlot(Minecraft mc, HeldKeySlot slot, boolean want, KeyMapping key) {

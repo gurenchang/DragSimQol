@@ -12,11 +12,12 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Local movement steering, width-aware whisker obstacle avoidance with side hysteresis,
- * 1-block step jumping, run-and-gun WASD projection, and AOTE warp safety checks.
+ * slab/stair-friendly 1-block step jumping, cliff/void safety on all paths,
+ * run-and-gun WASD projection, and AOTE/AOTV warp safety checks.
  *
- * Probing uses three parallel shoulder rays (-0.34, 0, +0.34 m) at foot (y+0.25),
- * waist/overhang (y+1.05), and head (y+1.65) heights so wide overhanging obstacles
- * like the pre-spawn Endstone Protector Golem blocks cannot slip past a center-only ray.
+ * Foot rays probe at y+0.56 (above Minecraft's 0.6-block auto-step for slabs/stairs),
+ * waist/overhang rays at y+1.05, and head rays at y+1.65 across three shoulder offsets
+ * (-0.34, 0, +0.34 m).
  */
 public final class ZealotSteering {
 	private static final double[] WHISKER_ANGLES_DEG = { 28.0, 56.0, 86.0, 118.0 };
@@ -24,7 +25,8 @@ public final class ZealotSteering {
 	private static final double OBSTACLE_LOOKAHEAD = 3.2;
 	private static final double MAX_SAFE_DROP_BLOCKS = 5.0;
 	private static final double MIN_WARP_CLEAR_DIST = 4.0;
-	private static final double MAX_WARP_CHECK_DIST = 8.5;
+	/** Covers AOTE (8 m), Strong Dragon AOTE (10 m), and tuned AOTV (12 m). */
+	private static final double MAX_WARP_CHECK_DIST = 12.5;
 	/** Keep committing to the chosen bypass side while sliding around wide obstacles (ms). */
 	private static final long SIDE_COMMIT_MS = 1_600L;
 
@@ -80,8 +82,38 @@ public final class ZealotSteering {
 	}
 
 	/**
+	 * Verifies solid ground exists ahead along {@code yawDeg} (1.2 m and 2.2 m out across shoulder width).
+	 * Used to guard recovery, fallback turns, and warp-wait movement from walking into the void.
+	 */
+	public static boolean hasSafeGroundAhead(Minecraft mc, double yawDeg) {
+		if (mc == null || mc.player == null || mc.level == null) {
+			return false;
+		}
+		return hasSafeGroundAhead(mc.level, mc.player.position(), yawDeg);
+	}
+
+	private static boolean hasSafeGroundAhead(ClientLevel level, Vec3 feet, double yawDeg) {
+		double rad = Math.toRadians(yawDeg);
+		double dx = -Math.sin(rad);
+		double dz = Math.cos(rad);
+		double rx = -dz;
+		double rz = dx;
+		for (double d : new double[] { 1.2, 2.2 }) {
+			for (double lat : SHOULDER_OFFSETS) {
+				double cx = feet.x + dx * d + rx * lat;
+				double cz = feet.z + dz * d + rz * lat;
+				if (!hasGroundBelow(level, cx, feet.y, cz, MAX_SAFE_DROP_BLOCKS)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Evaluates obstacles along {@code desiredYaw} and picks the smallest whisker deflection
 	 * that avoids solid/overhanging walls and deep cliffs, requesting a jump for 1-block steps.
+	 * If every direction leads into a cliff/void, returns {@code pathBlocked = true} so the caller halts.
 	 */
 	public Plan steerAroundObstacles(Minecraft mc, double desiredYaw, long nowMs) {
 		if (mc == null || mc.player == null || mc.level == null) {
@@ -94,7 +126,6 @@ public final class ZealotSteering {
 		ClientLevel level = mc.level;
 		Vec3 feet = player.position();
 
-		// Direct path check first: step-up (1 block) is traversable by jumping.
 		Probe direct = probeDirection(level, player, feet, desiredYaw, OBSTACLE_LOOKAHEAD);
 		if (direct == Probe.CLEAR) {
 			return new Plan(desiredYaw, false, false);
@@ -103,7 +134,6 @@ public final class ZealotSteering {
 			return new Plan(desiredYaw, player.onGround(), false);
 		}
 
-		// Try whiskers, preferring our committed bypass side to prevent wall-face oscillation.
 		double[] offsets = whiskerOffsets(avoidSign);
 		for (double offset : offsets) {
 			double yaw = RotationMath.wrapDegrees(desiredYaw + offset);
@@ -115,19 +145,25 @@ public final class ZealotSteering {
 			}
 		}
 
-		// Surrounded / pressed into a wide obstacle: steer strongly perpendicular along committed side.
+		// Surrounded: pick a cliff-safe retreat direction if one exists; never walk/jump into the void.
 		int dir = avoidSign != 0 ? avoidSign : 1;
-		avoidSign = dir;
-		avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS;
-		return new Plan(RotationMath.wrapDegrees(desiredYaw + dir * 115.0), player.onGround(), true);
+		for (double offset : new double[] { dir * 115.0, -dir * 115.0, dir * 150.0, -dir * 150.0, 180.0 }) {
+			double yaw = RotationMath.wrapDegrees(desiredYaw + offset);
+			if (hasSafeGroundAhead(level, feet, yaw)) {
+				avoidSign = offset >= 0 ? 1 : -1;
+				avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS;
+				return new Plan(yaw, false, false);
+			}
+		}
+		return new Plan(desiredYaw, false, true);
 	}
 
 	/**
-	 * Picks the clearest breakout heading for stuck recovery instead of turning blindly.
-	 * Commits the avoidance side so the bot continues wrapping around the obstacle after recovery.
+	 * Picks the clearest cliff-safe breakout heading for stuck recovery.
+	 * Returns {@link Double#NaN} if every direction has a cliff/void drop so the caller halts safely.
 	 */
 	public double findBreakoutYaw(Minecraft mc, double blockedYaw, long nowMs) {
-		int preferred = avoidSign != 0 ? -avoidSign : 1; // flip side if previous side still stuck
+		int preferred = avoidSign != 0 ? -avoidSign : 1;
 		double[] candidates = {
 				preferred * 88.0, preferred * 125.0,
 				-preferred * 88.0, -preferred * 125.0,
@@ -146,15 +182,22 @@ public final class ZealotSteering {
 					return yaw;
 				}
 			}
+			for (double offset : candidates) {
+				double yaw = RotationMath.wrapDegrees(blockedYaw + offset);
+				if (hasSafeGroundAhead(level, feet, yaw)) {
+					avoidSign = offset >= 0 ? 1 : -1;
+					avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS * 2L;
+					return yaw;
+				}
+			}
 		}
-		avoidSign = preferred;
-		avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS * 2L;
-		return RotationMath.wrapDegrees(blockedYaw + preferred * 115.0);
+		return Double.NaN;
 	}
 
 	/**
-	 * Verifies that an AOTE right-click teleport along {@code (yaw, pitch)} has at least
-	 * {@link #MIN_WARP_CLEAR_DIST} blocks of open path and lands above solid ground (not void/cliff).
+	 * Verifies that an AOTE/AOTV teleport along the player's actual {@code (yaw, pitch)} has at least
+	 * {@link #MIN_WARP_CLEAR_DIST} blocks of open path and lands above solid ground (not void/cliff)
+	 * at both AOTE (~8 m) and AOTV (~12 m) ranges.
 	 */
 	public static boolean isWarpSafe(Minecraft mc, double yaw, double pitch, double goalX, double goalZ) {
 		if (mc == null || mc.player == null || mc.level == null) {
@@ -174,15 +217,22 @@ public final class ZealotSteering {
 		if (clearDist < MIN_WARP_CLEAR_DIST) {
 			return false;
 		}
-		// Check landing spot (~1 block before hit or at ~7.5m) has ground below it.
-		double landingDist = Math.min(7.5, Math.max(MIN_WARP_CLEAR_DIST - 0.5, clearDist - 0.8));
-		Vec3 land = eye.add(dir.scale(landingDist));
-		if (!hasGroundBelow(level, land.x, land.y, land.z, MAX_SAFE_DROP_BLOCKS + 2.0)) {
+		// Check landing ground at ~7.5 m (AOTE) and also ~11.5 m (Strong Dragon / tuned AOTV) if open that far.
+		double aoteDist = Math.min(7.5, Math.max(MIN_WARP_CLEAR_DIST - 0.5, clearDist - 0.8));
+		Vec3 aoteLand = eye.add(dir.scale(aoteDist));
+		if (!hasGroundBelow(level, aoteLand.x, aoteLand.y, aoteLand.z, MAX_SAFE_DROP_BLOCKS + 2.0)) {
 			return false;
+		}
+		if (clearDist > 8.5) {
+			double farDist = Math.min(11.5, clearDist - 0.8);
+			Vec3 farLand = eye.add(dir.scale(farDist));
+			if (!hasGroundBelow(level, farLand.x, farLand.y, farLand.z, MAX_SAFE_DROP_BLOCKS + 2.0)) {
+				return false;
+			}
 		}
 		// Ensure teleporting actually moves closer to the goal.
 		double curDist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
-		double postDist = Math.hypot(goalX - land.x, goalZ - land.z);
+		double postDist = Math.hypot(goalX - aoteLand.x, goalZ - aoteLand.z);
 		return postDist + 1.5 < curDist;
 	}
 
@@ -193,26 +243,20 @@ public final class ZealotSteering {
 		double rad = Math.toRadians(yawDeg);
 		double dx = -Math.sin(rad);
 		double dz = Math.cos(rad);
-		// Right-hand perpendicular vector for shoulder-width offset rays
 		double rx = -dz;
 		double rz = dx;
 
-		// Cliff check at ~1.6 blocks ahead (avoid walking off ledges into the void).
-		double dropCheckX = feet.x + dx * Math.min(1.6, dist);
-		double dropCheckZ = feet.z + dz * Math.min(1.6, dist);
-		if (!hasGroundBelow(level, dropCheckX, feet.y, dropCheckZ, MAX_SAFE_DROP_BLOCKS)) {
+		if (!hasSafeGroundAhead(level, feet, yawDeg)) {
 			return Probe.BLOCKED;
 		}
 
-		// Width-aware rays: check center + left/right shoulders at foot, waist/overhang, and head.
-		boolean footClear = bandClear(level, player, feet, dx, dz, rx, rz, 0.25, dist);
+		// Foot ray at y+0.56 ignores <=0.5-block slabs/stairs (auto-stepped by Minecraft) while catching 1-block walls.
+		boolean footClear = bandClear(level, player, feet, dx, dz, rx, rz, 0.56, dist);
 		boolean waistClear = bandClear(level, player, feet, dx, dz, rx, rz, 1.05, dist);
 		boolean headClear = bandClear(level, player, feet, dx, dz, rx, rz, 1.65, dist);
 		if (footClear && waistClear && headClear) {
 			return Probe.CLEAR;
 		}
-		// Only treat as 1-block step-up if foot is blocked AND the elevated body band (y+1.25..2.25) is clear.
-		// Overhanging head-height blocks (e.g. pre-spawn Golem statue at Y=6) fail waistClear/stepClear -> BLOCKED.
 		if (!footClear && waistClear && headClear) {
 			boolean stepClear = bandClear(level, player, feet, dx, dz, rx, rz, 1.25, dist)
 					&& bandClear(level, player, feet, dx, dz, rx, rz, 2.25, dist);

@@ -20,7 +20,7 @@ import net.fabricmc.loader.api.FabricLoader;
  *   - Bounce cluster radius:   8.5 m (observed bounce hops up to 9.4 m, p90 7.5 m)
  *   - Aim tolerance:           7.0 deg (observed homing error median 3.7 deg, p90 7.6 deg)
  *   - Warp trigger distance:  17.0 m (observed pre-TP nearest Zealot median 18.9 m)
- *   - Turn speed:            180.0 deg/s (observed p90 yaw speed 176 deg/s)
+ *   - Turn speed (30° ref):  220.0 deg/s (minimum-jerk scales up to 2.5x on large flicks)
  */
 public final class ZealotSettings {
 	public static final int SCHEMA_VERSION = 1;
@@ -52,9 +52,9 @@ public final class ZealotSettings {
 	public static final int MIN_MANA_RESERVE = 0;
 	public static final int MAX_MANA_RESERVE = 500;
 	public static final int DEFAULT_MANA_RESERVE = 100;
-	public static final double MIN_TURN_SPEED_DPS = 60.0;
-	public static final double MAX_TURN_SPEED_DPS = 360.0;
-	public static final double DEFAULT_TURN_SPEED_DPS = 180.0;
+	public static final double MIN_TURN_SPEED_DPS = 80.0;
+	public static final double MAX_TURN_SPEED_DPS = 540.0;
+	public static final double DEFAULT_TURN_SPEED_DPS = 220.0;
 
 	private final Path explicitPath;
 

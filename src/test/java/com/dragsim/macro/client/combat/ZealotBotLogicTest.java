@@ -13,8 +13,13 @@ import com.dragsim.macro.client.combat.ZealotInputSession.MoveWant;
 import com.dragsim.macro.client.combat.ZealotRoamer.Waypoint;
 import com.dragsim.macro.client.combat.ZealotTarget.Candidate;
 import com.dragsim.macro.client.combat.ZealotTargetSelector.Selection;
+import com.dragsim.macro.client.combat.ZealotType.ParsedName;
+import com.dragsim.macro.client.combat.ZealotWarpPlan.Action;
 import com.dragsim.macro.client.core.RotationMath;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Random;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,23 +30,32 @@ class ZealotBotLogicTest {
 
 	static Stream<Arguments> zealotNameCases() {
 		return Stream.of(
-				Arguments.of("§8[§7Lv55§8] §cZealot §a13,000§f/§a13,000§c❤", ZealotType.NORMAL),
-				Arguments.of("[Lv55] Zealot 13,000/13,000", ZealotType.NORMAL),
-				Arguments.of("§8[§7Lv100§8] §cZealot Bruiser §a65,000§f/§a65,000§c❤", ZealotType.BRUISER),
-				Arguments.of("§8[§7Lv100§8] §dSpecial Zealot §a2,000§f/§a2,000§c❤", ZealotType.SPECIAL),
-				Arguments.of("Special Zealot", ZealotType.SPECIAL),
-				Arguments.of("[Lv45] Enderman 4,500/4,500", null),
-				Arguments.of("[Lv55] Obsidian Defender 10,000/10,000", null),
-				Arguments.of("[Lv55] Watcher 9,500/9,500", null),
-				Arguments.of("[Lv85] Voidling Fanatic 750k/750k", null),
-				Arguments.of("", null),
-				Arguments.of(null, null));
+				Arguments.of("§8[§7Lv55§8] §cZealot §a13,000§f/§a13,000§c❤", ZealotType.NORMAL, 13_000, 13_000),
+				Arguments.of("[Lv55] Zealot 6,500/13,000", ZealotType.NORMAL, 6_500, 13_000),
+				Arguments.of("§8[§7Lv100§8] §cZealot Bruiser §a65k§f/§a65k§c❤", ZealotType.BRUISER, 65_000, 65_000),
+				Arguments.of("§8[§7Lv100§8] §dSpecial Zealot §a2,000§f/§a2,000§c❤", ZealotType.SPECIAL, 2_000, 2_000),
+				Arguments.of("Special Zealot", ZealotType.SPECIAL, -1, -1),
+				Arguments.of("[Lv45] Enderman 4,500/4,500", null, -1, -1),
+				Arguments.of("[Lv55] Obsidian Defender 10,000/10,000", null, -1, -1),
+				Arguments.of("[Lv55] Watcher 9,500/9,500", null, -1, -1),
+				Arguments.of("[Lv85] Voidling Fanatic 750k/750k", null, -1, -1),
+				Arguments.of("", null, -1, -1),
+				Arguments.of(null, null, -1, -1));
 	}
 
 	@ParameterizedTest
 	@MethodSource("zealotNameCases")
-	void zealotTypeParserMatchesOnlyZealots(String raw, ZealotType expected) {
+	void zealotTypeParserMatchesOnlyZealotsAndExtractsHp(String raw, ZealotType expected, int curHp, int maxHp) {
 		assertEquals(expected, ZealotType.parse(raw));
+		ParsedName details = ZealotType.parseDetails(raw);
+		if (expected == null) {
+			assertNull(details);
+		} else {
+			assertNotNull(details);
+			assertEquals(expected, details.type());
+			assertEquals(curHp, details.currentHp());
+			assertEquals(maxHp, details.maxHp());
+		}
 	}
 
 	@Test
@@ -79,14 +93,12 @@ class ZealotBotLogicTest {
 	}
 
 	private static Candidate cand(int id, ZealotType type, double x, double z, double dist, double yaw, boolean los) {
-		return new Candidate(id, type, x, 5.0, z, 6.6, dist, dist, yaw, 0.0, los, 1);
+		return new Candidate(id, type, x, 5.0, z, 6.6, dist, dist, yaw, 0.0, los, 1, 13_000, 13_000);
 	}
 
 	@Test
 	void targetSelectorPrefersSpecialThenClustersWithStickinessAndIgnore() {
 		ZealotTargetSelector sel = new ZealotTargetSelector();
-		// Isolated close normal (10m, cluster=1) vs 3-mob cluster further away (14m, cluster=3),
-		// symmetric yaw error (±36.9°), separated by >14m (> 8.5m cluster radius)
 		Candidate lone = cand(1, ZealotType.NORMAL, -6.0, 8.0, 10.0, 36.9, true);
 		Candidate c1 = cand(2, ZealotType.NORMAL, 8.4, 11.2, 14.0, -36.9, true);
 		Candidate c2 = cand(3, ZealotType.NORMAL, 11.4, 11.2, 16.0, -45.5, true);
@@ -97,46 +109,49 @@ class ZealotBotLogicTest {
 		assertEquals(2, s1.target().entityId(), "triple cluster should beat lone closer mob");
 		assertEquals(3, s1.target().clusterSize());
 
-		// Special Zealot wins even when further away
 		Candidate special = cand(9, ZealotType.SPECIAL, 0, 28, 28.0, 0.0, true);
 		Selection s2 = sel.select(List.of(lone, c1, c2, c3, special), 0.0, 2, 19.0, 8.5, 1_100L);
 		assertEquals(9, s2.target().entityId());
 
-		// Stickiness holds current target against an identical competitor
 		Candidate left = cand(10, ZealotType.NORMAL, -5, 10, 11.2, -26.0, true);
 		Candidate right = cand(11, ZealotType.NORMAL, 5, 10, 11.2, 26.0, true);
 		assertEquals(11, sel.select(List.of(left, right), 0.0, 11, 19.0, 8.5, 1_200L).target().entityId());
 
-		// Ignoring hides target until expiry
 		sel.ignore(11, 1_200L, 1_000L);
 		assertEquals(10, sel.select(List.of(left, right), 0.0, 11, 19.0, 8.5, 1_500L).target().entityId());
 		assertFalse(sel.isIgnored(11, 2_200L));
 	}
 
 	@Test
-	void roamerTracksNestAndBruiserRingsAndCruisesOutsideArena() {
+	void aimHeightFractionSpreadsAcrossTorsoWithoutFlatZeroBias() {
+		Set<Long> distinct = new HashSet<>();
+		for (int id = 1000; id < 1030; id++) {
+			double frac = ZealotTarget.aimHeightFraction(id);
+			assertTrue(frac >= 0.42 && frac <= 0.72, "fraction must stay on torso: " + frac);
+			distinct.add(Math.round(frac * 1000));
+		}
+		assertTrue(distinct.size() > 15, "per-entity aim heights must vary to avoid 0.0° pitch spike");
+	}
+
+	@Test
+	void roamerTracksNestAndBruiserRingsAndReturnsNullOutsideArena() {
 		ZealotRoamer roamer = new ZealotRoamer();
-		// Standing right near waypoint 0 (-638, 5, -262)
 		Waypoint w1 = roamer.currentWaypoint(-638.0, 5.0, -262.0, 15.0, false);
 		assertNotNull(w1);
-		// Arriving at w1 advances to a different waypoint
 		Waypoint w2 = roamer.currentWaypoint(w1.x(), w1.y(), w1.z(), 15.0, false);
 		assertNotEquals(w1, w2);
 
-		// Underground in Bruiser mode switches to Bruiser ring (Y == -10)
 		Waypoint bruiser = roamer.currentWaypoint(-670.0, -10.0, -270.0, 0.0, true);
+		assertNotNull(bruiser);
 		assertEquals(-10.0, bruiser.y(), 1e-6);
 
-		// Far outside both rings cruises 14m ahead along facing yaw (0 = +Z)
+		// Outside known End arenas returns null rather than walking endlessly
 		roamer.reset();
-		Waypoint cruise = roamer.currentWaypoint(0.0, 64.0, 0.0, 0.0, false);
-		assertEquals(0.0, cruise.x(), 1e-6);
-		assertEquals(14.0, cruise.z(), 1e-6);
+		assertNull(roamer.currentWaypoint(0.0, 64.0, 0.0, 0.0, false));
 	}
 
 	static Stream<Arguments> wasdCases() {
 		return Stream.of(
-				// desiredYaw, cameraYaw, jump -> forward, back, left, right, sprint
 				Arguments.of(0.0, 0.0, false, true, false, false, false, true),
 				Arguments.of(90.0, 0.0, false, false, false, false, true, false),
 				Arguments.of(-90.0, 0.0, false, false, false, true, false, false),
@@ -155,14 +170,70 @@ class ZealotBotLogicTest {
 	}
 
 	@Test
-	void aimConvergesAcrossWrapWithoutOvershootAndClampsPitch() {
+	void aimConvergesSmoothlyAcrossWrapAndResyncsOnServerRotation() {
 		ZealotAim aim = new ZealotAim();
 		aim.syncTo(170.0, 0.0);
+		double maxStep = 0.0;
 		for (int i = 0; i < 40; i++) {
-			aim.step(-170.0, 60.0, 180.0);
+			aim.step(-170.0, 70.0, 220.0, false);
+			double stepYaw = Math.abs(RotationMath.yawDelta(aim.yaw(), aim.prevYaw()));
+			maxStep = Math.max(maxStep, stepYaw);
+			// Must stay well-bounded without wrapping backwards through 0°
+			assertTrue(Math.abs(RotationMath.yawDelta(aim.yaw(), 180.0)) <= 15.0,
+					"must turn shortest way across ±180°, got " + aim.yaw());
 		}
-		assertTrue(Math.abs(RotationMath.yawDelta(-170.0, aim.yaw())) < 0.5, "yaw should settle on -170");
-		assertEquals(35.0, aim.pitch(), 0.5, "target pitch should clamp to MAX_PITCH (+35°)");
+		assertTrue(maxStep > 1.0, "must actually move across ticks");
+		assertTrue(Math.abs(RotationMath.yawDelta(-170.0, aim.yaw())) < 1.0, "yaw should settle on -170");
+		assertEquals(ZealotAim.MAX_PITCH, aim.pitch(), 1.0, "target pitch should clamp to MAX_PITCH (+55°)");
+
+		// Simulate server forcing a +90° rotation: syncIfExternalChange re-syncs instead of snapping back
+		double delta = aim.syncIfExternalChange(-80.0, 10.0);
+		assertTrue(delta > 80.0);
+		assertEquals(-80.0, aim.yaw(), 1e-6);
+		assertEquals(10.0, aim.pitch(), 1e-6);
+	}
+
+	@Test
+	void warpPlanExecutesOnExactTickCountsAndAbortsCleanlyWhenUnsafe() {
+		ZealotWarpPlan plan = new ZealotWarpPlan(new Random(42L));
+		plan.startWithDelay(2, 45.0, 4.0, 2);
+
+		// Tick 1 (switch just happened): waits (remaining 2->1)
+		assertEquals(Action.WAIT, plan.tick(true, true));
+		// Tick 2: exact 2 ticks after switch -> CLICK_WARP #1
+		assertEquals(Action.CLICK_WARP, plan.tick(true, true));
+
+		// Count ticks until CLICK_WARP #2: must lie in [MIN_CHAIN_TICKS, MAX_CHAIN_TICKS]
+		int chainGap = 0;
+		Action next;
+		do {
+			chainGap++;
+			next = plan.tick(true, true);
+		} while (next == Action.WAIT && chainGap < 20);
+		assertEquals(Action.CLICK_WARP, next);
+		assertTrue(chainGap >= ZealotWarpPlan.MIN_CHAIN_TICKS && chainGap <= ZealotWarpPlan.MAX_CHAIN_TICKS,
+				"chained warp gap was " + chainGap);
+
+		// Count ticks until RETURN_WEAPON_SLOT: must lie in [MIN_RETURN_TICKS, MAX_RETURN_TICKS]
+		int returnGap = 0;
+		do {
+			returnGap++;
+			next = plan.tick(true, true);
+		} while (next == Action.WAIT && returnGap < 20);
+		assertEquals(Action.RETURN_WEAPON_SLOT, next);
+		assertTrue(returnGap >= ZealotWarpPlan.MIN_RETURN_TICKS && returnGap <= ZealotWarpPlan.MAX_RETURN_TICKS,
+				"return delay was " + returnGap);
+		assertFalse(plan.isActive());
+
+		// Unsafe path aborts remaining clicks and returns weapon slot without clicking
+		plan.startWithDelay(3, 0.0, 3.0, 1);
+		assertEquals(Action.WAIT, plan.tick(true, false)); // aborted -> entered return wait
+		int abortReturn = 0;
+		do {
+			abortReturn++;
+			next = plan.tick(true, false);
+		} while (next == Action.WAIT && abortReturn < 20);
+		assertEquals(Action.RETURN_WEAPON_SLOT, next);
 	}
 
 	@Test
@@ -183,7 +254,6 @@ class ZealotBotLogicTest {
 
 	static Stream<Arguments> specialMeleeCases() {
 		return Stream.of(
-				// type, dist, los, crosshairOnTarget, angErr, now, readyAt -> expected
 				Arguments.of(ZealotType.SPECIAL, 3.0, true, true, 15.0, 1_000L, 900L, true),
 				Arguments.of(ZealotType.SPECIAL, 3.5, true, false, 6.0, 1_000L, 1_000L, true),
 				Arguments.of(ZealotType.SPECIAL, 3.5, true, false, 20.0, 1_000L, 900L, false),
@@ -219,20 +289,18 @@ class ZealotBotLogicTest {
 	}
 
 	@Test
-	void stuckDetectorCatchesWallPacingAndCollisionAndAbandonsUnkillableNormal() {
-		// Micro-pacing 0.55m along a Golem wall for 850ms triggers stuck recovery
+	void stuckDetectorCatchesWallPacingAndAbandonsUndamagedNormalOnly() {
 		assertTrue(ZealotController.isStuck(0.55, 850L, 0));
-		// Sustained horizontal collision triggers early even before 850ms
 		assertTrue(ZealotController.isStuck(0.40, 400L, 8));
-		// Clear sprinting displacement (>= 1.25m) is never stuck
 		assertFalse(ZealotController.isStuck(2.50, 850L, 10));
 		assertFalse(ZealotController.isStuck(0.40, 300L, 2));
 
-		// Normal/Bruiser abandoned after 2 casts + settle; Special never abandoned early
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 1, 2_000L, 1_000L));
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, 1_400L, 1_000L));
-		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, 1_700L, 1_000L));
-		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 2, 1_700L, 1_000L));
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.SPECIAL, 5, 5_000L, 1_000L));
+		// Normal/Bruiser abandoned after 2 casts with 0 HP damage; damaged mobs & Special are kept
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 1, false, 2_000L, 1_000L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, false, 1_400L, 1_000L));
+		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, false, 1_700L, 1_000L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, true, 1_700L, 1_000L));
+		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 2, false, 1_700L, 1_000L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.SPECIAL, 5, false, 5_000L, 1_000L));
 	}
 }

@@ -111,15 +111,18 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
     `RouteFile` (`dragsimmacro-mining.json`) / `RouteNode`, `RouteFollower`, `RouteOverlay`, `RouteWalkerSettings`
     (`dragsimmacro-mining-settings.json`), `RouteWalkerInputSession`, `RouteWalkerToolPolicy`, `RouteWalkerCommand`.
   - `combat/` — Zealot Bot (`/zealot`), Auto Clicker & Bonemerang:
-    `ZealotController` (state machine `IDLE`/`ROAMING`/`ENGAGING`/`WARPING`/`RECOVERING`, queues vanilla `keyUse` clicks
-    on `START_CLIENT_TICK`), `ZealotSettings` (`dragsimmacro-zealot.json`, replay-calibrated defaults),
-    `ZealotType` (`NORMAL`, `BRUISER`, `SPECIAL`), `ZealotTarget` (world scan + Y-band + collider LOS),
+    `ZealotController` (state machine `IDLE`/`ROAMING`/`ENGAGING`/`WARPING`/`RECOVERING`, humanized short `keyUse` holds
+    for Slot 1 weapons + vanilla `KeyMapping.click` for Special Zealot melee & Slot 2 warps), `ZealotSettings`
+    (`dragsimmacro-zealot.json`, replay-calibrated defaults), `ZealotType` (`NORMAL`, `BRUISER`, `SPECIAL` + live HP
+    parsing), `ZealotTarget` (world scan + Y-band + pitch filter + per-entity torso aim height + collider LOS),
     `ZealotTargetSelector` (cluster-aware bounce scoring + stickiness + ignore memory), `WeaponLoreParser`
-    (auto-reads `Cooldown: Xs` / `Mana Cost` from item lore + live action-bar mana), `ZealotRoamer` (Dragon's Nest
-    8-sector ring + Bruiser Hideout ring), `ZealotSteering` (whisker obstacle avoidance, 1-block auto-jump,
-    run-and-gun WASD projection, AOTE warp safety raycast), `ZealotAim` (smooth S-curve aim + `MiningBotMouseSteps` +
-    `MiningCameraSmoothing.Owner.ZEALOT`), `ZealotInputSession` (6-key `HeldKeySlot`), `ZealotStats` + `ZealotHud`,
-    `ZealotCommand` (`/zealot`), `ItemInspectCommand`.
+    (caches `Cooldown: Xs` / `Mana Cost` from item lore + live action-bar mana enforcement), `ZealotRoamer`
+    (Dragon's Nest 8-sector ring + Bruiser Hideout ring; returns null outside arenas), `ZealotSteering` (shoulder-width
+    slab-aware whisker avoidance with side hysteresis, cliff/void guards on all paths, run-and-gun WASD projection,
+    AOTE/AOTV 12.5 m warp safety raycast), `ZealotWarpPlan` (exact-tick randomized warp burst state machine),
+    `ZealotAim` (`MiningBotRotation` quintic minimum-jerk + `MiningBotHandTremor` + `MiningBotMouseSteps` + external
+    rotation re-sync + `MiningCameraSmoothing.Owner.ZEALOT`), `ZealotInputSession` (movement + hold-use `HeldKeySlot`),
+    `ZealotStats` + `ZealotHud`, `ZealotCommand` (`/zealot`), `ItemInspectCommand`.
     Auto Clicker (GUI toggle on the Zealot Bot page): `AutoClicker` queues attack clicks on the vanilla KeyMapping while
     the button is physically held; `AutoClickerSchedule` = random min–max CPS timing.
     Bonemerang Throw (key only, settings on the Zealot Bot page): `BonemerangThrow` throws every hotbar Bonemerang left

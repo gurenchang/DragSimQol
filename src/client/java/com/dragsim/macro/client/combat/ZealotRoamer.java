@@ -7,7 +7,8 @@ import com.dragsim.macro.client.core.RotationMath;
  *
  * Uses the 8 walked Dragon's Nest ring sectors measured directly from the 2026-12-08 replay
  * around the central Dragon Altar (-671, 5, -276), plus an underground Bruiser Hideout ring
- * (Y < 0, X=[-700,-657], Z=[-323,-247]). Outside both zones, returns a forward cruise point.
+ * (Y < 0, X=[-700,-657], Z=[-323,-247]). Outside both zones, returns {@code null} rather than
+ * walking endlessly into unknown terrain.
  */
 public final class ZealotRoamer {
 	public record Waypoint(double x, double y, double z) {
@@ -57,8 +58,8 @@ public final class ZealotRoamer {
 			usingBruiserRing = wantBruiser;
 			int nearest = nearestIndex(ring, px, pz);
 			if (horizDist(px, pz, ring[nearest]) > MAX_RING_ENGAGE_DIST) {
-				// Outside both known End arenas: cruise 14m ahead along current heading.
-				return cruiseAhead(px, py, pz, playerYaw);
+				// Outside both known End arenas: do not walk blindly across unknown terrain.
+				return null;
 			}
 			// Pick the adjacent waypoint most aligned with the player's current heading.
 			int nextCw = (nearest + 1) % ring.length;
@@ -70,7 +71,8 @@ public final class ZealotRoamer {
 		}
 		Waypoint wp = ring[index];
 		if (horizDist(px, pz, wp) > MAX_RING_ENGAGE_DIST) {
-			return cruiseAhead(px, py, pz, playerYaw);
+			index = -1;
+			return null;
 		}
 		if (horizDist(px, pz, wp) <= ARRIVAL_RADIUS) {
 			index = (index + direction + ring.length) % ring.length;
@@ -105,12 +107,5 @@ public final class ZealotRoamer {
 
 	private static double yawTo(double px, double pz, Waypoint w) {
 		return RotationMath.targetYaw(w.x() - px, w.z() - pz);
-	}
-
-	private static Waypoint cruiseAhead(double px, double py, double pz, double yaw) {
-		double rad = Math.toRadians(yaw);
-		double dx = -Math.sin(rad) * 14.0;
-		double dz = Math.cos(rad) * 14.0;
-		return new Waypoint(px + dx, py, pz + dz);
 	}
 }

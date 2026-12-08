@@ -82,9 +82,8 @@ public final class MiningCameraSmoothing {
 	}
 
 	/**
-	 * カメラmixinからの解決。採掘セッション有効・自分のLocalPlayer・非乗車・
-	 * 生存・GUIなしのときだけ補間値を返し、それ以外はvanilla値をそのまま返す。
-	 * 移動・攻撃照準・他エンティティ・戦闘マクロへは流さない。
+	 * カメラmixinからの解決。マクロ有効（Route Walker / Mining Bot / Zealot Bot）・自分のLocalPlayer・
+	 * 非乗車・生存・GUIなしのときだけ補間値を返し、それ以外はvanilla値をそのまま返す。
 	 */
 	public static float resolve(boolean isOwnPlayer, boolean passenger, boolean uiClear,
 			boolean alive, float partialTick, float vanillaYaw) {

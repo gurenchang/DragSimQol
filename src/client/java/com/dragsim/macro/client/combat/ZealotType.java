@@ -15,8 +15,14 @@ public enum ZealotType {
 	BRUISER("Zealot Bruiser"),
 	SPECIAL("Special Zealot");
 
+	public record ParsedName(ZealotType type, int currentHp, int maxHp) {
+		public boolean hasHp() {
+			return currentHp >= 0 && maxHp > 0;
+		}
+	}
+
 	private static final Pattern NAME_PATTERN = Pattern.compile(
-			"^\\[Lv(\\d+)\\]\\s+(.+?)\\s+[\\d.,]+[kKmM]?\\s*/\\s*[\\d.,]+[kKmM]?.*$");
+			"^\\[Lv(\\d+)\\]\\s+(.+?)\\s+([\\d.,]+[kKmM]?)\\s*/\\s*([\\d.,]+[kKmM]?).*$");
 
 	private final String displayName;
 
@@ -33,12 +39,32 @@ public enum ZealotType {
 	 * for non-Zealot entities (ordinary Enderman, Voidling, Watcher, Obsidian Defender, etc.).
 	 */
 	public static ZealotType parse(String rawName) {
+		ParsedName parsed = parseDetails(rawName);
+		return parsed != null ? parsed.type() : null;
+	}
+
+	/** Parses both {@link ZealotType} and live HP ({@code cur/max}, or {@code -1} if absent). */
+	public static ParsedName parseDetails(String rawName) {
 		if (rawName == null || rawName.isBlank()) {
 			return null;
 		}
 		String plain = ChatFormat.stripLegacy(rawName).trim();
 		Matcher m = NAME_PATTERN.matcher(plain);
-		String mobName = m.matches() ? m.group(2).trim() : plain;
+		String mobName;
+		int curHp = -1;
+		int maxHp = -1;
+		if (m.matches()) {
+			mobName = m.group(2).trim();
+			curHp = parseHpToken(m.group(3));
+			maxHp = parseHpToken(m.group(4));
+		} else {
+			mobName = plain;
+		}
+		ZealotType type = matchMobName(mobName);
+		return type != null ? new ParsedName(type, curHp, maxHp) : null;
+	}
+
+	private static ZealotType matchMobName(String mobName) {
 		String lower = mobName.toLowerCase(Locale.ROOT);
 		if ("zealot".equals(lower)) {
 			return NORMAL;
@@ -50,5 +76,25 @@ public enum ZealotType {
 			return SPECIAL;
 		}
 		return null;
+	}
+
+	static int parseHpToken(String token) {
+		if (token == null || token.isBlank()) return -1;
+		String clean = token.replace(",", "").trim();
+		double mult = 1.0;
+		char last = clean.charAt(clean.length() - 1);
+		if (last == 'k' || last == 'K') {
+			mult = 1_000.0;
+			clean = clean.substring(0, clean.length() - 1);
+		} else if (last == 'm' || last == 'M') {
+			mult = 1_000_000.0;
+			clean = clean.substring(0, clean.length() - 1);
+		}
+		try {
+			double v = Double.parseDouble(clean) * mult;
+			return Double.isFinite(v) && v >= 0.0 ? (int) Math.round(v) : -1;
+		} catch (NumberFormatException e) {
+			return -1;
+		}
 	}
 }

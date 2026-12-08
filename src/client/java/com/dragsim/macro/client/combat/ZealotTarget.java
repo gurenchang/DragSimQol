@@ -1,5 +1,6 @@
 package com.dragsim.macro.client.combat;
 
+import com.dragsim.macro.client.combat.ZealotType.ParsedName;
 import com.dragsim.macro.client.core.RotationMath;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,10 +20,13 @@ import net.minecraft.world.phys.Vec3;
  * Keeps pure candidate data decoupled from live Minecraft entities for unit testing.
  */
 public final class ZealotTarget {
-	/** Chest-height fraction of the entity bounding box (matches observed Flower of Truth hit height). */
-	private static final double AIM_HEIGHT_FRACTION = 0.56;
+	/** Organic torso-to-upper-chest aim band (breaks the fixed 0.56 * 2.9 == 1.624 == eyeHeight 0.0° pitch spike). */
+	private static final double MIN_AIM_HEIGHT_FRACTION = 0.42;
+	private static final double MAX_AIM_HEIGHT_FRACTION = 0.72;
 	/** Linear clearance tolerance so grass/edges right next to the mob don't count as wall occlusion. */
 	private static final double LOS_MARGIN = 0.65;
+	/** Exclude mobs almost directly overhead/underfoot that lie outside natural aim pitch bounds. */
+	static final double MAX_CANDIDATE_PITCH_DEG = 50.0;
 
 	private ZealotTarget() {
 	}
@@ -39,15 +43,36 @@ public final class ZealotTarget {
 			double yaw,
 			double pitch,
 			boolean lineOfSight,
-			int clusterSize) {
+			int clusterSize,
+			int currentHp,
+			int maxHp) {
+
+		public Candidate(int entityId, ZealotType type, double x, double y, double z, double aimY,
+				double distance, double horizontalDist, double yaw, double pitch,
+				boolean lineOfSight, int clusterSize) {
+			this(entityId, type, x, y, z, aimY, distance, horizontalDist, yaw, pitch,
+					lineOfSight, clusterSize, -1, -1);
+		}
 
 		public Candidate withClusterSize(int size) {
 			return new Candidate(entityId, type, x, y, z, aimY, distance, horizontalDist,
-					yaw, pitch, lineOfSight, size);
+					yaw, pitch, lineOfSight, size, currentHp, maxHp);
+		}
+
+		public boolean hasHp() {
+			return currentHp >= 0 && maxHp > 0;
 		}
 	}
 
-	/** Scans the client world for alive matching Zealots within range and Y-band. */
+	/** Deterministic per-entity aim-height fraction in [0.42, 0.72] to avoid robotic flat-0° pitch distribution. */
+	static double aimHeightFraction(int entityId) {
+		int h = entityId * 0x9E3779B9;
+		h ^= (h >>> 16);
+		double unit = (h & 0xFFFF) / 65535.0;
+		return MIN_AIM_HEIGHT_FRACTION + unit * (MAX_AIM_HEIGHT_FRACTION - MIN_AIM_HEIGHT_FRACTION);
+	}
+
+	/** Scans the client world for alive matching Zealots within range, Y-band, and reachable pitch. */
 	public static List<Candidate> scan(Minecraft mc, ZealotSettings settings) {
 		List<Candidate> out = new ArrayList<>();
 		if (mc == null || mc.player == null || mc.level == null) {
@@ -80,12 +105,12 @@ public final class ZealotTarget {
 			if (distSq > maxRangeSq) {
 				continue;
 			}
-			ZealotType type = identify(entity);
-			if (type == null || !settings.isTargetEnabled(type)) {
+			ParsedName parsed = identifyDetails(entity);
+			if (parsed == null || !settings.isTargetEnabled(parsed.type())) {
 				continue;
 			}
 			AABB box = entity.getBoundingBox();
-			double aimY = box.minY + (box.maxY - box.minY) * AIM_HEIGHT_FRACTION;
+			double aimY = box.minY + (box.maxY - box.minY) * aimHeightFraction(entity.getId());
 			Vec3 aimPos = new Vec3(ex, aimY, ez);
 			double adx = ex - eye.x;
 			double ady = aimY - eye.y;
@@ -94,24 +119,34 @@ public final class ZealotTarget {
 			double dist = Math.sqrt(distSq);
 			double yaw = RotationMath.wrapDegrees(RotationMath.targetYaw(adx, adz));
 			double pitch = RotationMath.targetPitch(ady, horiz);
+			if (Math.abs(pitch) > MAX_CANDIDATE_PITCH_DEG) {
+				continue;
+			}
 			boolean los = hasLineOfSight(level, player, eye, aimPos);
-			out.add(new Candidate(entity.getId(), type, ex, ey, ez, aimY, dist, horiz, yaw, pitch, los, 1));
+			out.add(new Candidate(entity.getId(), parsed.type(), ex, ey, ez, aimY, dist, horiz,
+					yaw, pitch, los, 1, parsed.currentHp(), parsed.maxHp()));
 		}
 		return out;
 	}
 
 	/** Identifies a Zealot from its custom or display name; null if not a Zealot. */
 	public static ZealotType identify(Entity entity) {
+		ParsedName details = identifyDetails(entity);
+		return details != null ? details.type() : null;
+	}
+
+	/** Identifies a Zealot and its parsed HP from custom or display name; null if not a Zealot. */
+	public static ParsedName identifyDetails(Entity entity) {
 		if (entity == null || entity.getType() != EntityType.ENDERMAN) {
 			return null;
 		}
 		Component custom = entity.getCustomName();
 		if (custom != null) {
-			ZealotType t = ZealotType.parse(custom.getString());
-			if (t != null) return t;
+			ParsedName p = ZealotType.parseDetails(custom.getString());
+			if (p != null) return p;
 		}
 		Component display = entity.getDisplayName();
-		return display != null ? ZealotType.parse(display.getString()) : null;
+		return display != null ? ZealotType.parseDetails(display.getString()) : null;
 	}
 
 	/** Collider raycast from player eye to target aim point. */

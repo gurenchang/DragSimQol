@@ -55,8 +55,10 @@ public final class AlertMonitor {
 	private static final int SCAN_INTERVAL_TICKS = 10;
 	/** A fresh player (join / respawn / server switch) gets its spawn position from the server; not a check. */
 	private static final int SERVER_MOVE_GRACE_TICKS = 40;
-	/** After the macro itself uses a teleport item (AOTE), the server's position packet is expected. */
-	private static final long EXPECTED_TELEPORT_MS = 2_000;
+	/** After the macro itself uses a teleport item (AOTE/AOTV), the server's position packet is expected. */
+	static final long EXPECTED_TELEPORT_MS = 1_200;
+	/** Max plausible distance of an own AOTE/AOTV teleport (blocks); farther TPs still alert immediately. */
+	static final double EXPECTED_TELEPORT_MAX_DIST = 15.0;
 	/** Slowest server-applied velocity (blocks/tick) that counts as a knockback check. */
 	private static final double KNOCKBACK_MIN_SPEED = 0.1;
 	/** Server block changes within this distance of the player count as next to you (mining reach plus a margin). */
@@ -99,7 +101,7 @@ public final class AlertMonitor {
 	/** Level and player seen on the last tick a macro ran; null while none runs. */
 	private Object watchLevel;
 	private Object watchPlayer;
-	private static long expectTeleportUntil = Long.MIN_VALUE;
+	private static final ExpectedTeleportGate expectedTeleports = new ExpectedTeleportGate();
 	private static long lastRaise = Long.MIN_VALUE;
 	private static String lastRaiseTitle = "";
 	private static long lastStickyRaise = Long.MIN_VALUE;
@@ -107,6 +109,44 @@ public final class AlertMonitor {
 	private static AlertMonitor instance;
 
 	private record PendingStop(String macro, String reason, String display, long atMs) {
+	}
+
+	/**
+	 * Tracks macro-initiated short teleports (AOTE/AOTV) as bounded tokens so ONLY the matching
+	 * short, zero-rotation position packet is suppressed — rotation alerts and long staff TPs are never silenced.
+	 */
+	static final class ExpectedTeleportGate {
+		private int tokens;
+		private long expiresAt = Long.MIN_VALUE;
+
+		synchronized void expect(long nowMs) {
+			if (nowMs >= expiresAt) {
+				tokens = 0;
+			}
+			tokens = Math.min(4, tokens + 1);
+			expiresAt = nowMs + EXPECTED_TELEPORT_MS;
+		}
+
+		synchronized boolean consumeIfExpected(long nowMs, double distance, double rotationChange, double rotThreshold) {
+			if (tokens <= 0 || nowMs >= expiresAt) {
+				tokens = 0;
+				return false;
+			}
+			// AOTE/AOTV never rotates the player's view and never teleports > 15 blocks.
+			if (distance > EXPECTED_TELEPORT_MAX_DIST || rotationChange >= rotThreshold) {
+				return false;
+			}
+			tokens--;
+			if (tokens <= 0) {
+				expiresAt = Long.MIN_VALUE;
+			}
+			return true;
+		}
+
+		synchronized void reset() {
+			tokens = 0;
+			expiresAt = Long.MIN_VALUE;
+		}
 	}
 
 	public AlertMonitor(BooleanSupplier macroRunning, BooleanSupplier miningRunning) {
@@ -117,9 +157,9 @@ public final class AlertMonitor {
 
 	public static AlertMonitor get() { return instance; }
 
-	/** Call when the macro itself triggers a teleport (e.g. AOTE), so the TP check ignores the result. */
+	/** Call when the macro itself triggers a teleport (e.g. AOTE), so only that short TP packet is ignored. */
 	public static void expectTeleport() {
-		expectTeleportUntil = MacroClock.nowMs() + EXPECTED_TELEPORT_MS;
+		expectedTeleports.expect(MacroClock.nowMs());
 	}
 
 	// ==================================================================== lightweight packet guards (for mixins)
@@ -564,11 +604,12 @@ public final class AlertMonitor {
 		long now = MacroClock.nowMs();
 		double distance = fromPos.distanceTo(toPos);
 		double change = PlayerAlertPolicy.rotationChange(fromYaw, fromPitch, toYaw, toPitch);
-		boolean expected = now < expectTeleportUntil;
-		boolean teleported = config.alertTeleport && !expected && distance >= config.alertTeleportThreshold;
-		boolean rotated = config.alertRotation && !expected && change >= config.alertRotationThreshold;
+		boolean expectedTp = expectedTeleports.consumeIfExpected(now, distance, change, config.alertRotationThreshold);
+		boolean teleported = config.alertTeleport && !expectedTp && distance >= config.alertTeleportThreshold;
+		// Own teleports (AOTE/AOTV) never rotate the camera — never suppress server rotation alerts.
+		boolean rotated = config.alertRotation && change >= config.alertRotationThreshold;
 		if (!teleported && !rotated) {
-			if (expected && (distance > 0 || change >= config.alertRotationThreshold)) {
+			if (expectedTp && distance > 0) {
 				MacroLogger.get().log(String.format(Locale.ROOT,
 						"ALERT_TELEPORT_SKIPPED expected %.1fm view %.0f°", distance, change));
 			}

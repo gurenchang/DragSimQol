@@ -7,9 +7,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 
 /**
- * Stop inertia: after a manual Mining Bot / Route Walker stop, the view keeps turning at the last tick's
- * speed and slows to a halt over a few ticks, like a hand letting go of the mouse, instead of freezing
- * mid-turn on the tick the key is pressed.
+ * Stop inertia: after a manual macro stop (Mining Bot, Route Walker, or Zealot Bot), the view keeps
+ * turning at the last tick's speed and slows to a halt over a few ticks, like a hand letting go of the
+ * mouse, instead of freezing mid-turn on the tick the key is pressed.
  *
  * The last tick's turn is read from the player as yRot - yRotO: both macros write yRotO = previous applied
  * angle, and the stop runs in START_CLIENT_TICK before the entity tick resets it. Each END_CLIENT_TICK then
