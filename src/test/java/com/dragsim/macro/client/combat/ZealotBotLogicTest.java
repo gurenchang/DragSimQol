@@ -203,4 +203,36 @@ class ZealotBotLogicTest {
 		assertTrue(ZealotController.approachStopDistance(ZealotType.SPECIAL)
 				< ZealotController.approachStopDistance(ZealotType.NORMAL));
 	}
+
+	@Test
+	void whiskerOrderingRespectsCommittedBypassSide() {
+		double[] rightFirst = ZealotSteering.whiskerOffsets(1);
+		assertTrue(rightFirst[0] > 0 && rightFirst[1] > 0 && rightFirst[2] > 0 && rightFirst[3] > 0);
+		assertTrue(rightFirst[4] < 0);
+
+		double[] leftFirst = ZealotSteering.whiskerOffsets(-1);
+		assertTrue(leftFirst[0] < 0 && leftFirst[1] < 0 && leftFirst[2] < 0 && leftFirst[3] < 0);
+		assertTrue(leftFirst[4] > 0);
+
+		double[] neutral = ZealotSteering.whiskerOffsets(0);
+		assertEquals(-neutral[0], neutral[1], 1e-9);
+	}
+
+	@Test
+	void stuckDetectorCatchesWallPacingAndCollisionAndAbandonsUnkillableNormal() {
+		// Micro-pacing 0.55m along a Golem wall for 850ms triggers stuck recovery
+		assertTrue(ZealotController.isStuck(0.55, 850L, 0));
+		// Sustained horizontal collision triggers early even before 850ms
+		assertTrue(ZealotController.isStuck(0.40, 400L, 8));
+		// Clear sprinting displacement (>= 1.25m) is never stuck
+		assertFalse(ZealotController.isStuck(2.50, 850L, 10));
+		assertFalse(ZealotController.isStuck(0.40, 300L, 2));
+
+		// Normal/Bruiser abandoned after 2 casts + settle; Special never abandoned early
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 1, 2_000L, 1_000L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, 1_400L, 1_000L));
+		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, 1_700L, 1_000L));
+		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 2, 1_700L, 1_000L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.SPECIAL, 5, 5_000L, 1_000L));
+	}
 }

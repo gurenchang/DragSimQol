@@ -53,11 +53,20 @@ public final class ZealotController {
 	private static final int WARP_RETURN_DELAY_TICKS = 5;
 	/** Cooldown between warp bursts so mana and flow stay natural. */
 	private static final long WARP_BURST_COOLDOWN_MS = 1_100L;
-	/** Stuck detection window: if player moved < 0.35 m horizontally over 900 ms while moving. */
-	private static final long STUCK_WINDOW_MS = 900L;
-	private static final double STUCK_MIN_MOVE = 0.35;
-	/** Recovery duration (side-step + jump away from obstacle). */
-	private static final long RECOVERY_DURATION_MS = 450L;
+	/** Stuck detection: net displacement < 1.25 m over 850 ms (prevents ±0.4 m wall pacing from resetting),
+	 *  or pressing horizontally into an obstacle for 8+ ticks (400 ms) with < 1.1 m net progress. */
+	private static final long STUCK_WINDOW_MS = 850L;
+	private static final double STUCK_MIN_MOVE = 1.25;
+	private static final int COLLISION_STUCK_TICKS = 8;
+	private static final double COLLISION_STUCK_MAX_MOVE = 1.1;
+	/** Recovery duration long enough to walk around a 5-block-wide obstacle (e.g. Golem statue). */
+	private static final long RECOVERY_DURATION_MS = 950L;
+	private static final long RECOVERY_MIN_MS = 350L;
+	private static final double RECOVERY_CLEAR_DIST = 4.0;
+	/** Abandon non-Special targets that survive 2 consecutive ability casts (e.g. corner-wedged mobs). */
+	private static final int MAX_CASTS_ON_NORMAL_TARGET = 2;
+	private static final long UNKILLABLE_CAST_SETTLE_MS = 650L;
+	private static final long UNKILLABLE_IGNORE_MS = 5_000L;
 	/** Give up on a single target if we stayed locked on it for > 6 s without killing it. */
 	private static final long TARGET_TIMEOUT_MS = 6_000L;
 	/** Give Special Zealots extra chase/finish time so Summoning Eyes aren't dropped. */
@@ -76,6 +85,7 @@ public final class ZealotController {
 	private final ZealotSettings settings = new ZealotSettings();
 	private final ZealotTargetSelector selector = new ZealotTargetSelector();
 	private final ZealotRoamer roamer = new ZealotRoamer();
+	private final ZealotSteering steering = new ZealotSteering();
 	private final ZealotAim aim = new ZealotAim();
 	private final ZealotInputSession input = new ZealotInputSession();
 	private final ZealotStats stats = new ZealotStats();
@@ -99,6 +109,7 @@ public final class ZealotController {
 	private long lastWeaponCooldownMs = WeaponLoreParser.DEFAULT_WEAPON_COOLDOWN_MS;
 	private int targetId = -1;
 	private long targetAcquiredAtMs;
+	private int castsOnCurrentTarget;
 	private final Set<Integer> pendingCastTargets = new HashSet<>();
 	private long pendingCastAtMs;
 
@@ -117,7 +128,11 @@ public final class ZealotController {
 	private double stuckRefX;
 	private double stuckRefZ;
 	private long stuckRefMs;
+	private int horizCollisionTicks;
+	private long recoveryStartedMs;
 	private long recoveryUntilMs;
+	private double recoveryStartX;
+	private double recoveryStartZ;
 	private double recoveryYaw;
 
 	public ZealotController() {
@@ -187,10 +202,12 @@ public final class ZealotController {
 		sessionLevel = mc.level;
 		selector.reset();
 		roamer.reset();
+		steering.reset();
 		aim.syncTo(mc.player.getYRot(), mc.player.getXRot());
 		stats.start(now);
 
 		targetId = -1;
+		castsOnCurrentTarget = 0;
 		currentTarget = null;
 		pendingCastTargets.clear();
 		lastCastMs = 0L;
@@ -232,6 +249,7 @@ public final class ZealotController {
 		warpReturning = false;
 
 		input.releaseAll(mc);
+		steering.reset();
 		aim.reset();
 		stats.stop(now);
 		AutomationCoordinator.release(AutomationCoordinator.Owner.COMBAT);
@@ -338,6 +356,7 @@ public final class ZealotController {
 
 		if (target == null) {
 			targetId = -1;
+			castsOnCurrentTarget = 0;
 			currentTarget = null;
 		} else {
 			long timeoutMs = target.type() == ZealotType.SPECIAL
@@ -346,11 +365,20 @@ public final class ZealotController {
 			if (target.entityId() != targetId) {
 				targetId = target.entityId();
 				targetAcquiredAtMs = now;
+				castsOnCurrentTarget = 0;
+			} else if (shouldAbandonUnkillable(target.type(), castsOnCurrentTarget, now, lastCastMs)) {
+				selector.ignore(target.entityId(), now, UNKILLABLE_IGNORE_MS);
+				MacroLogger.get().detail("ZEALOT_TARGET_UNKILLABLE id=" + target.entityId()
+						+ " casts=" + castsOnCurrentTarget);
+				target = null;
+				targetId = -1;
+				castsOnCurrentTarget = 0;
 			} else if (now - targetAcquiredAtMs > timeoutMs) {
 				selector.ignore(target.entityId(), now);
 				MacroLogger.get().detail("ZEALOT_TARGET_TIMEOUT id=" + target.entityId());
 				target = null;
 				targetId = -1;
+				castsOnCurrentTarget = 0;
 			}
 			currentTarget = target;
 		}
@@ -366,9 +394,12 @@ public final class ZealotController {
 			queuedSlot = weaponSlotIdx;
 		}
 
-		// 3. Recovery state (brief side-step + jump when stuck against a pillar/wall)
+		// 3. Recovery state (clear wide obstacles such as Golem spawn blocks or pillars)
 		if (state == State.RECOVERING) {
-			if (now >= recoveryUntilMs) {
+			double recoveryMoved = Math.hypot(player.getX() - recoveryStartX, player.getZ() - recoveryStartZ);
+			boolean clearedEarly = (now - recoveryStartedMs) >= RECOVERY_MIN_MS
+					&& recoveryMoved >= RECOVERY_CLEAR_DIST;
+			if (now >= recoveryUntilMs || clearedEarly) {
 				state = target != null ? State.ENGAGING : State.ROAMING;
 				resetStuckBaseline(player, now);
 			} else {
@@ -402,8 +433,8 @@ public final class ZealotController {
 				RotationMath.targetYaw(goalX - player.getX(), goalZ - player.getZ()));
 		double goalHorizDist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
 
-		// 5. Obstacle-avoiding travel heading
-		ZealotSteering.Plan steer = ZealotSteering.steerAroundObstacles(mc, goalYaw);
+		// 5. Obstacle-avoiding travel heading (width-aware + side hysteresis)
+		ZealotSteering.Plan steer = steering.steerAroundObstacles(mc, goalYaw, now);
 		double moveYaw = steer.steeredYaw();
 
 		// 6. Camera target: aim directly at shootable Zealot when ready/nearly ready to cast
@@ -434,7 +465,7 @@ public final class ZealotController {
 		if (shouldMove) {
 			MoveWant move = ZealotSteering.wasdForHeading(moveYaw, player.getYRot(), steer.needsJump());
 			input.apply(mc, move);
-			checkStuck(player, target, now);
+			checkStuck(mc, player, target, goalYaw, now);
 		} else {
 			input.releaseAll(mc);
 			resetStuckBaseline(player, now);
@@ -466,6 +497,7 @@ public final class ZealotController {
 				}
 			}
 			pendingCastAtMs = now;
+			castsOnCurrentTarget++;
 			stats.recordCast();
 			MacroLogger.get().detail(String.format(Locale.ROOT,
 					"ZEALOT_CAST id=%d dist=%.1f cluster=%d err=%.1f",
@@ -576,35 +608,64 @@ public final class ZealotController {
 		}
 	}
 
-	private void checkStuck(LocalPlayer player, Candidate target, long now) {
+	private void checkStuck(Minecraft mc, LocalPlayer player, Candidate target, double goalYaw, long now) {
 		double moved = Math.hypot(player.getX() - stuckRefX, player.getZ() - stuckRefZ);
+		if (player.horizontalCollision) {
+			horizCollisionTicks++;
+		} else {
+			horizCollisionTicks = 0;
+		}
 		if (moved >= STUCK_MIN_MOVE) {
 			resetStuckBaseline(player, now);
 			return;
 		}
-		if (now - stuckRefMs < STUCK_WINDOW_MS) {
+		if (!isStuck(moved, now - stuckRefMs, horizCollisionTicks)) {
 			return;
 		}
-		// Stuck! Side-step away and ignore the stuck target (or skip roam waypoint).
-		if (target != null) {
+		// Stuck! Pick clearest breakout heading around the obstacle and skip blocked target/waypoint.
+		if (target != null && target.type() != ZealotType.SPECIAL) {
 			selector.ignore(target.entityId(), now);
 			targetId = -1;
+			castsOnCurrentTarget = 0;
 			currentTarget = null;
-		} else {
+		} else if (target == null) {
 			roamer.skipCurrent();
 		}
-		double turn = random.nextBoolean() ? 105.0 : -105.0;
-		recoveryYaw = RotationMath.wrapDegrees(player.getYRot() + turn);
+		int colTicks = horizCollisionTicks;
+		recoveryYaw = steering.findBreakoutYaw(mc, goalYaw, now);
+		recoveryStartedMs = now;
 		recoveryUntilMs = now + RECOVERY_DURATION_MS;
+		recoveryStartX = player.getX();
+		recoveryStartZ = player.getZ();
 		state = State.RECOVERING;
 		resetStuckBaseline(player, now);
-		MacroLogger.get().detail("ZEALOT_STUCK_RECOVERY yaw=" + String.format(Locale.ROOT, "%.1f", recoveryYaw));
+		MacroLogger.get().detail(String.format(Locale.ROOT,
+				"ZEALOT_STUCK_RECOVERY yaw=%.1f moved=%.2f hcol=%d", recoveryYaw, moved, colTicks));
 	}
 
 	private void resetStuckBaseline(LocalPlayer player, long now) {
 		stuckRefX = player.getX();
 		stuckRefZ = player.getZ();
 		stuckRefMs = now;
+		horizCollisionTicks = 0;
+	}
+
+	static boolean isStuck(double movedMeters, long elapsedMs, int horizCollisionTicks) {
+		if (movedMeters >= STUCK_MIN_MOVE) {
+			return false;
+		}
+		if (horizCollisionTicks >= COLLISION_STUCK_TICKS && movedMeters < COLLISION_STUCK_MAX_MOVE) {
+			return true;
+		}
+		return elapsedMs >= STUCK_WINDOW_MS;
+	}
+
+	static boolean shouldAbandonUnkillable(ZealotType type, int castsOnTarget, long nowMs, long lastCastMs) {
+		if (type == null || type == ZealotType.SPECIAL) {
+			return false;
+		}
+		return castsOnTarget >= MAX_CASTS_ON_NORMAL_TARGET
+				&& (nowMs - lastCastMs) >= UNKILLABLE_CAST_SETTLE_MS;
 	}
 
 	/** Server game/action-bar message hook: tracks live Mana and Summoning Eye drops. */

@@ -11,25 +11,37 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Local movement steering, whisker obstacle avoidance, 1-block step jumping,
- * run-and-gun WASD projection, and AOTE warp safety checks.
+ * Local movement steering, width-aware whisker obstacle avoidance with side hysteresis,
+ * 1-block step jumping, run-and-gun WASD projection, and AOTE warp safety checks.
+ *
+ * Probing uses three parallel shoulder rays (-0.34, 0, +0.34 m) at foot (y+0.25),
+ * waist/overhang (y+1.05), and head (y+1.65) heights so wide overhanging obstacles
+ * like the pre-spawn Endstone Protector Golem blocks cannot slip past a center-only ray.
  */
 public final class ZealotSteering {
-	private static final double[] WHISKER_OFFSETS_DEG = { 0.0, 28.0, -28.0, 58.0, -58.0, 95.0, -95.0 };
-	private static final double OBSTACLE_LOOKAHEAD = 2.4;
+	private static final double[] WHISKER_ANGLES_DEG = { 28.0, 56.0, 86.0, 118.0 };
+	private static final double[] SHOULDER_OFFSETS = { 0.0, -0.34, 0.34 };
+	private static final double OBSTACLE_LOOKAHEAD = 3.2;
 	private static final double MAX_SAFE_DROP_BLOCKS = 5.0;
 	private static final double MIN_WARP_CLEAR_DIST = 4.0;
 	private static final double MAX_WARP_CHECK_DIST = 8.5;
+	/** Keep committing to the chosen bypass side while sliding around wide obstacles (ms). */
+	private static final long SIDE_COMMIT_MS = 1_600L;
 
-	private ZealotSteering() {
-	}
+	private int avoidSign; // +1 (right), -1 (left), 0 (none)
+	private long avoidCommitUntilMs;
 
 	public record Plan(double steeredYaw, boolean needsJump, boolean pathBlocked) {
 	}
 
+	public void reset() {
+		avoidSign = 0;
+		avoidCommitUntilMs = 0L;
+	}
+
 	/**
 	 * Projects a desired world travel yaw onto WASD + sprint relative to the player's current camera yaw.
-	 * Allows run-and-gun movement while turning to throw Flower of Truth without stopping!
+	 * Allows run-and-gun movement while turning to throw Flower of Truth without stopping.
 	 */
 	public static MoveWant wasdForHeading(double desiredMoveYaw, double cameraYaw, boolean jump) {
 		double rel = RotationMath.yawDelta(desiredMoveYaw, cameraYaw);
@@ -44,18 +56,45 @@ public final class ZealotSteering {
 	}
 
 	/**
-	 * Evaluates obstacles along {@code desiredYaw} and picks the smallest whisker deflection
-	 * that avoids solid walls and deep cliffs, requesting a jump for 1-block steps.
+	 * Returns ordered whisker offset angles (deg) preferring the committed avoidance side
+	 * so the bot smoothly wraps around wide obstacles instead of ping-ponging left/right.
 	 */
-	public static Plan steerAroundObstacles(Minecraft mc, double desiredYaw) {
+	static double[] whiskerOffsets(int committedSign) {
+		double[] out = new double[WHISKER_ANGLES_DEG.length * 2];
+		int idx = 0;
+		if (committedSign != 0) {
+			double primary = committedSign > 0 ? 1.0 : -1.0;
+			for (double a : WHISKER_ANGLES_DEG) {
+				out[idx++] = primary * a;
+			}
+			for (double a : WHISKER_ANGLES_DEG) {
+				out[idx++] = -primary * a;
+			}
+		} else {
+			for (double a : WHISKER_ANGLES_DEG) {
+				out[idx++] = a;
+				out[idx++] = -a;
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Evaluates obstacles along {@code desiredYaw} and picks the smallest whisker deflection
+	 * that avoids solid/overhanging walls and deep cliffs, requesting a jump for 1-block steps.
+	 */
+	public Plan steerAroundObstacles(Minecraft mc, double desiredYaw, long nowMs) {
 		if (mc == null || mc.player == null || mc.level == null) {
 			return new Plan(desiredYaw, false, false);
+		}
+		if (nowMs >= avoidCommitUntilMs) {
+			avoidSign = 0;
 		}
 		LocalPlayer player = mc.player;
 		ClientLevel level = mc.level;
 		Vec3 feet = player.position();
 
-		// Direct path check first: step-up (1 block) is traversable by jumping!
+		// Direct path check first: step-up (1 block) is traversable by jumping.
 		Probe direct = probeDirection(level, player, feet, desiredYaw, OBSTACLE_LOOKAHEAD);
 		if (direct == Probe.CLEAR) {
 			return new Plan(desiredYaw, false, false);
@@ -64,19 +103,53 @@ public final class ZealotSteering {
 			return new Plan(desiredYaw, player.onGround(), false);
 		}
 
-		// Try side whiskers (alternating right/left, smallest angle first) for a clean path.
-		for (int i = 1; i < WHISKER_OFFSETS_DEG.length; i++) {
-			double yaw = RotationMath.wrapDegrees(desiredYaw + WHISKER_OFFSETS_DEG[i]);
+		// Try whiskers, preferring our committed bypass side to prevent wall-face oscillation.
+		double[] offsets = whiskerOffsets(avoidSign);
+		for (double offset : offsets) {
+			double yaw = RotationMath.wrapDegrees(desiredYaw + offset);
 			Probe p = probeDirection(level, player, feet, yaw, OBSTACLE_LOOKAHEAD);
-			if (p == Probe.CLEAR) {
-				return new Plan(yaw, false, false);
-			}
-			if (p == Probe.STEP_UP) {
-				return new Plan(yaw, player.onGround(), false);
+			if (p == Probe.CLEAR || p == Probe.STEP_UP) {
+				avoidSign = offset > 0 ? 1 : -1;
+				avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS;
+				return new Plan(yaw, p == Probe.STEP_UP && player.onGround(), false);
 			}
 		}
-		// Surrounded / pressed into a corner: try jumping while turning away.
-		return new Plan(RotationMath.wrapDegrees(desiredYaw + 110.0), player.onGround(), true);
+
+		// Surrounded / pressed into a wide obstacle: steer strongly perpendicular along committed side.
+		int dir = avoidSign != 0 ? avoidSign : 1;
+		avoidSign = dir;
+		avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS;
+		return new Plan(RotationMath.wrapDegrees(desiredYaw + dir * 115.0), player.onGround(), true);
+	}
+
+	/**
+	 * Picks the clearest breakout heading for stuck recovery instead of turning blindly.
+	 * Commits the avoidance side so the bot continues wrapping around the obstacle after recovery.
+	 */
+	public double findBreakoutYaw(Minecraft mc, double blockedYaw, long nowMs) {
+		int preferred = avoidSign != 0 ? -avoidSign : 1; // flip side if previous side still stuck
+		double[] candidates = {
+				preferred * 88.0, preferred * 125.0,
+				-preferred * 88.0, -preferred * 125.0,
+				180.0
+		};
+		if (mc != null && mc.player != null && mc.level != null) {
+			LocalPlayer player = mc.player;
+			ClientLevel level = mc.level;
+			Vec3 feet = player.position();
+			for (double offset : candidates) {
+				double yaw = RotationMath.wrapDegrees(blockedYaw + offset);
+				Probe p = probeDirection(level, player, feet, yaw, OBSTACLE_LOOKAHEAD);
+				if (p == Probe.CLEAR || p == Probe.STEP_UP) {
+					avoidSign = offset >= 0 ? 1 : -1;
+					avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS * 2L;
+					return yaw;
+				}
+			}
+		}
+		avoidSign = preferred;
+		avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS * 2L;
+		return RotationMath.wrapDegrees(blockedYaw + preferred * 115.0);
 	}
 
 	/**
@@ -120,8 +193,9 @@ public final class ZealotSteering {
 		double rad = Math.toRadians(yawDeg);
 		double dx = -Math.sin(rad);
 		double dz = Math.cos(rad);
-		double tx = feet.x + dx * dist;
-		double tz = feet.z + dz * dist;
+		// Right-hand perpendicular vector for shoulder-width offset rays
+		double rx = -dz;
+		double rz = dx;
 
 		// Cliff check at ~1.6 blocks ahead (avoid walking off ledges into the void).
 		double dropCheckX = feet.x + dx * Math.min(1.6, dist);
@@ -130,21 +204,36 @@ public final class ZealotSteering {
 			return Probe.BLOCKED;
 		}
 
-		// Foot-height ray (y + 0.35) and head-height ray (y + 1.55).
-		boolean footClear = rayClear(level, player, feet.x, feet.y + 0.35, feet.z, tx, feet.y + 0.35, tz);
-		boolean headClear = rayClear(level, player, feet.x, feet.y + 1.55, feet.z, tx, feet.y + 1.55, tz);
-		if (footClear && headClear) {
+		// Width-aware rays: check center + left/right shoulders at foot, waist/overhang, and head.
+		boolean footClear = bandClear(level, player, feet, dx, dz, rx, rz, 0.25, dist);
+		boolean waistClear = bandClear(level, player, feet, dx, dz, rx, rz, 1.05, dist);
+		boolean headClear = bandClear(level, player, feet, dx, dz, rx, rz, 1.65, dist);
+		if (footClear && waistClear && headClear) {
 			return Probe.CLEAR;
 		}
-		// Foot blocked, check if 1-block step up is open (y + 1.25 and y + 2.25).
-		if (!footClear) {
-			boolean stepClear = rayClear(level, player, feet.x, feet.y + 1.25, feet.z, tx, feet.y + 1.25, tz)
-					&& rayClear(level, player, feet.x, feet.y + 2.25, feet.z, tx, feet.y + 2.25, tz);
+		// Only treat as 1-block step-up if foot is blocked AND the elevated body band (y+1.25..2.25) is clear.
+		// Overhanging head-height blocks (e.g. pre-spawn Golem statue at Y=6) fail waistClear/stepClear -> BLOCKED.
+		if (!footClear && waistClear && headClear) {
+			boolean stepClear = bandClear(level, player, feet, dx, dz, rx, rz, 1.25, dist)
+					&& bandClear(level, player, feet, dx, dz, rx, rz, 2.25, dist);
 			if (stepClear) {
 				return Probe.STEP_UP;
 			}
 		}
 		return Probe.BLOCKED;
+	}
+
+	private static boolean bandClear(ClientLevel level, LocalPlayer player, Vec3 feet,
+			double dx, double dz, double rx, double rz, double yOffset, double dist) {
+		double y = feet.y + yOffset;
+		for (double lat : SHOULDER_OFFSETS) {
+			double sx = feet.x + rx * lat;
+			double sz = feet.z + rz * lat;
+			if (!rayClear(level, player, sx, y, sz, sx + dx * dist, y, sz + dz * dist)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static boolean rayClear(ClientLevel level, LocalPlayer player,

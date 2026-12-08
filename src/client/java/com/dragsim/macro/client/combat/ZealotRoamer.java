@@ -19,7 +19,7 @@ public final class ZealotRoamer {
 			new Waypoint(-650.0, 5.0, -236.0), // South-East
 			new Waypoint(-678.0, 5.0, -260.0), // South-West (inner altar clear)
 			new Waypoint(-702.0, 5.0, -270.0), // West-South
-			new Waypoint(-719.0, 5.0, -286.0), // West
+			new Waypoint(-708.0, 5.0, -285.0), // West (clear of the (-715,5,-290) Golem spawn statue)
 			new Waypoint(-690.0, 5.0, -324.0), // North-West
 			new Waypoint(-642.0, 5.0, -324.0), // North-East
 			new Waypoint(-633.0, 7.0, -295.0), // East-North
