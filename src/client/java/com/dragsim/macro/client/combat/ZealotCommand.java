@@ -86,6 +86,15 @@ public final class ZealotCommand {
 									saveFeedback(ctx.getSource(), bot.getSettings().setShowPathVisualizer(false), "Path Visualizer OFF");
 									return Command.SINGLE_SUCCESS;
 								})))
+						.then(ClientCommands.literal("melee")
+								.then(ClientCommands.literal("on").executes(ctx -> {
+									saveFeedback(ctx.getSource(), bot.getSettings().setMeleeWeave(true), "Melee Weave ON");
+									return Command.SINGLE_SUCCESS;
+								}))
+								.then(ClientCommands.literal("off").executes(ctx -> {
+									saveFeedback(ctx.getSource(), bot.getSettings().setMeleeWeave(false), "Melee Weave OFF");
+									return Command.SINGLE_SUCCESS;
+								})))
 						.then(ClientCommands.literal("range")
 								.then(ClientCommands.argument("blocks", DoubleArgumentType.doubleArg(
 												ZealotSettings.MIN_SCAN_RANGE, ZealotSettings.MAX_SCAN_RANGE))

@@ -56,6 +56,15 @@ public final class WorldRender {
 					.sortOnUpload()
 					.createRenderSetup());
 
+	/** Double-sided, depth-tested translucent filled quads (for sleek 3D ribbons and floor halos). */
+	public static final RenderType QUADS_DEPTH = RenderType.create("dragsimmacro_quads_depth",
+			RenderSetup.builder(RenderPipelines.register(RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
+							.withLocation(DragsimMacroMod.id("pipeline/quads_depth"))
+							.withCull(false)
+							.build()))
+					.sortOnUpload()
+					.createRenderSetup());
+
 	private WorldRender() {
 	}
 
@@ -114,6 +123,27 @@ public final class WorldRender {
 			double nx = cx + Math.cos(ang) * radius;
 			double nz = cz + Math.sin(ang) * radius;
 			segment(c, pose, prevX, cy, prevZ, nx, cy, nz, color, width);
+			prevX = nx;
+			prevZ = nz;
+		}
+	}
+
+	/** Draws a radial-gradient horizontal filled disc (center color fading smoothly to rim color). */
+	public static void drawFilledDisc(VertexConsumer quads, PoseStack.Pose pose,
+			double cx, double cy, double cz, double radius, int segments, int centerColor, int rimColor) {
+		int segs = Math.max(8, segments);
+		float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
+		double prevX = cx + radius;
+		double prevZ = cz;
+		for (int i = 1; i <= segs; i++) {
+			double ang = (2.0 * Math.PI * i) / segs;
+			double nx = cx + Math.cos(ang) * radius;
+			double nz = cz + Math.sin(ang) * radius;
+			// Degenerate quad (center -> center -> prev -> next) renders a clean radial gradient wedge.
+			quads.addVertex(pose, fcx, fcy, fcz).setColor(centerColor);
+			quads.addVertex(pose, fcx, fcy, fcz).setColor(centerColor);
+			quads.addVertex(pose, (float) prevX, fcy, (float) prevZ).setColor(rimColor);
+			quads.addVertex(pose, (float) nx, fcy, (float) nz).setColor(rimColor);
 			prevX = nx;
 			prevZ = nz;
 		}

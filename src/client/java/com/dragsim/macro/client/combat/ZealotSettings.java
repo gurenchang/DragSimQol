@@ -72,6 +72,7 @@ public final class ZealotSettings {
 	private long weaponCooldownOverrideMs = 0L;
 	private double clusterRadius = DEFAULT_CLUSTER_RADIUS;
 	private double aimToleranceDeg = DEFAULT_AIM_TOLERANCE_DEG;
+	private boolean meleeWeave = true;
 
 	// Teleport sword (default Slot 2)
 	private boolean autoWarp = true;
@@ -114,6 +115,7 @@ public final class ZealotSettings {
 	public long getWeaponCooldownOverrideMs() { return weaponCooldownOverrideMs; }
 	public double getClusterRadius() { return clusterRadius; }
 	public double getAimToleranceDeg() { return aimToleranceDeg; }
+	public boolean isMeleeWeave() { return meleeWeave; }
 	public boolean isAutoWarp() { return autoWarp; }
 	public int getWarpSlot() { return warpSlot; }
 	public double getWarpMinDistance() { return warpMinDistance; }
@@ -192,6 +194,11 @@ public final class ZealotSettings {
 		double clamped = clampDouble(v, MIN_AIM_TOLERANCE_DEG, MAX_AIM_TOLERANCE_DEG, DEFAULT_AIM_TOLERANCE_DEG);
 		double prev = aimToleranceDeg;
 		return persist(() -> aimToleranceDeg = clamped, () -> aimToleranceDeg = prev);
+	}
+
+	public boolean setMeleeWeave(boolean v) {
+		boolean prev = meleeWeave;
+		return persist(() -> meleeWeave = v, () -> meleeWeave = prev);
 	}
 
 	public boolean setAutoWarp(boolean v) {
@@ -298,6 +305,7 @@ public final class ZealotSettings {
 				Math.min(MAX_COOLDOWN_OVERRIDE_MS, readLong(o, "weaponCooldownOverrideMs", 0L)));
 		clusterRadius = clampDouble(readDouble(o, "clusterRadius", DEFAULT_CLUSTER_RADIUS), MIN_CLUSTER_RADIUS, MAX_CLUSTER_RADIUS, DEFAULT_CLUSTER_RADIUS);
 		aimToleranceDeg = clampDouble(readDouble(o, "aimToleranceDeg", DEFAULT_AIM_TOLERANCE_DEG), MIN_AIM_TOLERANCE_DEG, MAX_AIM_TOLERANCE_DEG, DEFAULT_AIM_TOLERANCE_DEG);
+		meleeWeave = readBool(o, "meleeWeave", true);
 		autoWarp = readBool(o, "autoWarp", true);
 		warpSlot = clampInt(readInt(o, "warpSlot", 2), MIN_SLOT, MAX_SLOT);
 		warpMinDistance = clampDouble(readDouble(o, "warpMinDistance", DEFAULT_WARP_DISTANCE), MIN_WARP_DISTANCE, MAX_WARP_DISTANCE, DEFAULT_WARP_DISTANCE);
@@ -334,6 +342,7 @@ public final class ZealotSettings {
 		o.addProperty("weaponCooldownOverrideMs", weaponCooldownOverrideMs);
 		o.addProperty("clusterRadius", clusterRadius);
 		o.addProperty("aimToleranceDeg", aimToleranceDeg);
+		o.addProperty("meleeWeave", meleeWeave);
 		o.addProperty("autoWarp", autoWarp);
 		o.addProperty("warpSlot", warpSlot);
 		o.addProperty("warpMinDistance", warpMinDistance);

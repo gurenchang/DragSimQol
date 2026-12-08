@@ -112,7 +112,8 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
     (`dragsimmacro-mining-settings.json`), `RouteWalkerInputSession`, `RouteWalkerToolPolicy`, `RouteWalkerCommand`.
   - `combat/` — Zealot Bot (`/zealot`), Auto Clicker & Bonemerang:
     `ZealotController` (state machine `IDLE`/`ROAMING`/`ENGAGING`/`WARPING`/`RECOVERING`, humanized short `keyUse` holds
-    for Slot 1 weapons + vanilla `KeyMapping.click` for Special Zealot melee & Slot 2 warps), `ZealotSettings`
+    for Slot 1 weapons + vanilla `KeyMapping.click` for Special Zealot & close-range melee weaving + water swim/AOTE
+    shore escape + Slot 2 warps), `ZealotSettings`
     (`dragsimmacro-zealot.json`, replay-calibrated defaults), `ZealotType` (`NORMAL`, `BRUISER`, `SPECIAL` + live HP
     parsing), `ZealotTarget` (world scan + Y-band + pitch filter + per-entity torso aim height + collider LOS),
     `ZealotTargetSelector` (cluster-aware bounce scoring + stickiness + ignore memory), `WeaponLoreParser`

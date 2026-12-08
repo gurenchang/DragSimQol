@@ -270,6 +270,9 @@ final class MacroPages {
 				"aim tolerance", ZealotSettings.MIN_AIM_TOLERANCE_DEG, ZealotSettings.MAX_AIM_TOLERANCE_DEG, 0.5,
 				settings::getAimToleranceDeg, settings::setAimToleranceDeg,
 				v -> String.format(Locale.ROOT, "%.1f°", v)));
+		s.add(ctx.checkedToggle("Melee Weave",
+				"Mix left-click melee hits into nearby Zealots/Bruisers during right-click cooldown",
+				settings::isMeleeWeave, settings::setMeleeWeave));
 
 		s.add(ctx.header("Teleport sword"));
 		s.add(ctx.checkedToggleRebuild("Auto Warp",

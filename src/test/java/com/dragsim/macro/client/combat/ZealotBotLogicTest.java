@@ -303,4 +303,19 @@ class ZealotBotLogicTest {
 		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 2, false, 1_700L, 1_000L));
 		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.SPECIAL, 5, false, 5_000L, 1_000L));
 	}
+
+	@Test
+	void meleeWeaveClosesDuringCooldownAndStrikesBruisersInReach() {
+		Candidate bruiserClose = cand(21, ZealotType.BRUISER, 0, 3.2, 3.2, 0.0, true);
+		assertTrue(ZealotController.canMeleeAttack(bruiserClose, false, 8.0, true, 1_000L, 900L));
+		assertFalse(ZealotController.canMeleeAttack(bruiserClose, false, 8.0, false, 1_000L, 900L));
+		assertTrue(ZealotController.canMeleeAttack(bruiserClose, true, 25.0, true, 1_000L, 900L));
+
+		// Closes to 2.6m when melee weave is ON, on cooldown, and within 6.5m; stays 9.5m otherwise
+		assertEquals(2.6, ZealotController.approachStopDistance(ZealotType.BRUISER, true, true, 5.0), 1e-6);
+		assertEquals(9.5, ZealotController.approachStopDistance(ZealotType.BRUISER, true, false, 5.0), 1e-6);
+		assertEquals(9.5, ZealotController.approachStopDistance(ZealotType.BRUISER, true, true, 12.0), 1e-6);
+		assertEquals(9.5, ZealotController.approachStopDistance(ZealotType.BRUISER, false, true, 5.0), 1e-6);
+		assertEquals(2.2, ZealotController.approachStopDistance(ZealotType.SPECIAL, false, false, 5.0), 1e-6);
+	}
 }

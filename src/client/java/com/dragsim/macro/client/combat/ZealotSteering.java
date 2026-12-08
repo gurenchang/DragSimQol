@@ -102,6 +102,14 @@ public final class ZealotSteering {
 			for (double lat : SHOULDER_OFFSETS) {
 				double cx = feet.x + dx * d + rx * lat;
 				double cz = feet.z + dz * d + rz * lat;
+				int bx = (int) Math.floor(cx);
+				int by = (int) Math.floor(feet.y + 0.1);
+				int bz = (int) Math.floor(cz);
+				// Avoid stepping into water/lava pools when walking on dry land
+				if (!level.getFluidState(new BlockPos(bx, by, bz)).isEmpty()
+						|| !level.getFluidState(new BlockPos(bx, by - 1, bz)).isEmpty()) {
+					return false;
+				}
 				if (!hasGroundBelow(level, cx, feet.y, cz, MAX_SAFE_DROP_BLOCKS)) {
 					return false;
 				}

@@ -15,9 +15,10 @@ import org.junit.jupiter.api.Test;
 
 class ZealotPathfinderTest {
 
-	/** Simple flat floor test world at Y=4 (standable at Y=5) with custom solid/void overrides. */
+	/** Simple flat floor test world at Y=4 (standable at Y=5) with custom solid/fluid/void overrides. */
 	private static final class GridWorld implements WorldView {
 		private final Map<String, Double> overrides = new HashMap<>();
+		private final java.util.Set<String> fluids = new java.util.HashSet<>();
 		private final int floorY;
 
 		GridWorld(int floorY) {
@@ -26,6 +27,11 @@ class ZealotPathfinderTest {
 
 		void setBlock(int x, int y, int z, double height) {
 			overrides.put(x + "," + y + "," + z, height);
+		}
+
+		void setWater(int x, int y, int z) {
+			setBlock(x, y, z, 0.0);
+			fluids.add(x + "," + y + "," + z);
 		}
 
 		void carvePit(int xMin, int xMax, int zMin, int zMax) {
@@ -46,6 +52,11 @@ class ZealotPathfinderTest {
 		@Override
 		public boolean isLoaded(int x, int y, int z) {
 			return true;
+		}
+
+		@Override
+		public boolean isFluid(int x, int y, int z) {
+			return fluids.contains(x + "," + y + "," + z);
 		}
 	}
 
@@ -130,5 +141,34 @@ class ZealotPathfinderTest {
 		Point aim = ZealotPathfinder.pickWarpAimPoint(longStraight, 0.0, 0.0);
 		assertNotNull(aim);
 		assertEquals(14.0, aim.x(), 1e-6);
+	}
+
+	@Test
+	void routesAroundWaterPoolAndFindsNearestDryShoreFromWater() {
+		GridWorld world = new GridWorld(4);
+		// Build a 3x3 water pool at x=[-1..1], z=[4..6] (water at Y=4, solid floor at Y=3)
+		for (int x = -1; x <= 1; x++) {
+			for (int z = 4; z <= 6; z++) {
+				world.setWater(x, 4, z);
+				world.setBlock(x, 3, z, 1.0);
+			}
+		}
+
+		// A* must route around the water pool instead of walking into it
+		PathSnapshot path = ZealotPathfinder.plan(world, 0.5, 5.0, 1.5, 0.5, 5.0, 9.5, 1_000L);
+		assertTrue(path.isValid());
+		assertFalse(path.partial());
+		for (Point p : path.points()) {
+			int bx = (int) Math.floor(p.x());
+			int bz = (int) Math.floor(p.z());
+			assertFalse(world.isFluid(bx, 4, bz), "path must never step onto water: " + p);
+		}
+
+		// Standing inside the center of the water pool finds the nearest dry shore bank at Y=5
+		Point shore = ZealotPathfinder.findNearestDryLand(world, 0.5, 4.0, 5.5, 8);
+		assertNotNull(shore);
+		assertEquals(5.0, shore.y(), 1e-6);
+		assertFalse(world.isFluid((int) Math.floor(shore.x()), 4, (int) Math.floor(shore.z())));
+		assertTrue(shore.horizDist(0.5, 5.5) <= 2.6, "must pick closest shore bank, got dist=" + shore.horizDist(0.5, 5.5));
 	}
 }

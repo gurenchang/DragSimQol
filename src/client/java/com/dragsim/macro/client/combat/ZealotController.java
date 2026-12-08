@@ -69,11 +69,17 @@ public final class ZealotController {
 	private static final int MAX_UNDAMAGED_CASTS_NORMAL = 2;
 	private static final long UNKILLABLE_CAST_SETTLE_MS = 650L;
 	private static final long UNKILLABLE_IGNORE_MS = 5_000L;
-	/** Ranged weapons stop closing at 9.5 m with LOS (avoids face-tanking); Special Zealots close to melee 2.2 m. */
+	/** Ranged weapons stop closing at 9.5 m with LOS; melee weave closes to 2.6 m during cooldown; Special to 2.2 m. */
 	private static final double NORMAL_APPROACH_STOP_DIST = 9.5;
+	private static final double MELEE_WEAVE_TRIGGER_DIST = 6.5;
+	private static final double MELEE_WEAVE_STOP_DIST = 2.6;
+	private static final double MELEE_WEAVE_RANGE = 3.6;
+	private static final double MELEE_WEAVE_AIM_TOLERANCE_DEG = 14.0;
 	private static final double SPECIAL_MELEE_STOP_DIST = 2.2;
 	private static final double SPECIAL_MELEE_RANGE = 3.8;
 	private static final double SPECIAL_MELEE_AIM_TOLERANCE_DEG = 12.0;
+	/** Time spent swimming before triggering an AOTE rescue warp onto a dry shore block. */
+	private static final long WATER_WARP_RESCUE_MS = 1_400L;
 	/** Only count a missing entity as a kill when its last known position was well within server tracking range. */
 	private static final double KILL_CONFIRM_MAX_DIST = 28.0;
 	/** Treat action-bar mana readings older than 10 s as stale. */
@@ -157,10 +163,12 @@ public final class ZealotController {
 	private double recoveryStartZ;
 	private double recoveryYaw;
 
-	// Path replan tracking
+	// Path replan & water escape tracking
 	private long lastPathPlanMs;
 	private double lastPathGoalX;
 	private double lastPathGoalZ;
+	private long inWaterSinceMs;
+	private boolean waterRescueWarp;
 
 	public ZealotController() {
 		instance = this;
@@ -235,6 +243,8 @@ public final class ZealotController {
 		steering.reset();
 		warpPlan.reset();
 		lastPathPlanMs = 0L;
+		inWaterSinceMs = 0L;
+		waterRescueWarp = false;
 		aim.syncTo(mc.player.getYRot(), mc.player.getXRot());
 		stats.start(now);
 
@@ -285,6 +295,8 @@ public final class ZealotController {
 		queuedUseClick = false;
 		queuedAttackClick = false;
 		useHoldUntilMs = 0L;
+		inWaterSinceMs = 0L;
+		waterRescueWarp = false;
 		warpPlan.reset();
 
 		input.releaseAll(mc);
@@ -406,6 +418,17 @@ public final class ZealotController {
 			return;
 		}
 
+		// 2b. Water escape: if fallen into a Bruiser Hideout water pool, swim + jump out (or AOTE-rescue onto shore)
+		if (isPlayerInWater(mc, player)) {
+			tickWaterEscape(mc, player, weaponSlotIdx, warpSlotIdx, now);
+			return;
+		}
+		if (inWaterSinceMs != 0L) {
+			inWaterSinceMs = 0L;
+			lastPathPlanMs = 0L;
+			resetStuckBaseline(player, now);
+		}
+
 		// Ensure we hold the main weapon slot outside of warping
 		if (player.getInventory().getSelectedSlot() != weaponSlotIdx) {
 			input.setUseHeld(mc, false);
@@ -523,8 +546,11 @@ public final class ZealotController {
 		}
 		aim.applyToPlayer(mc, desiredCamYaw, desiredCamPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
 
-		// 7. Run-and-gun movement: stop at 9.5 m for ranged Zealots (2.2 m melee for Special Zealots), halt on cliffs
-		double stopDist = target != null ? approachStopDistance(target.type()) : NORMAL_APPROACH_STOP_DIST;
+		// 7. Run-and-gun movement: stop at 9.5 m ranged, or close to 2.6 m during cooldown for melee weave (2.2 m Special)
+		boolean weaponOnCooldown = (lastCastMs + lastWeaponCooldownMs - now) > 250L;
+		double stopDist = target != null
+				? approachStopDistance(target.type(), settings.isMeleeWeave(), weaponOnCooldown, target.horizontalDist())
+				: NORMAL_APPROACH_STOP_DIST;
 		boolean shouldMove = !steer.pathBlocked()
 				&& (target == null || target.horizontalDist() > stopDist || !target.lineOfSight());
 		if (shouldMove) {
@@ -608,17 +634,32 @@ public final class ZealotController {
 			input.setUseHeld(mc, false);
 		}
 
-		// For Special Zealots, also send vanilla left-click melee hits once in reach
-		boolean crosshairOnTarget = mc.crosshairPickEntity != null
-				&& mc.crosshairPickEntity.getId() == target.entityId();
-		if (canSpecialMelee(target, crosshairOnTarget, targetAngErr, now, nextSpecialMeleeReadyMs)) {
+		// Left-click melee: always on Special Zealots, and woven into nearby Zealots/Bruisers when Melee Weave is ON
+		Entity picked = mc.crosshairPickEntity;
+		int meleeEntityId = target.entityId();
+		boolean crosshairOnZealot = false;
+		if (picked != null && picked.isAlive()) {
+			if (picked.getId() == target.entityId()) {
+				crosshairOnZealot = true;
+			} else {
+				for (Candidate other : sel.evaluated()) {
+					if (other.entityId() == picked.getId()) {
+						crosshairOnZealot = true;
+						meleeEntityId = other.entityId();
+						break;
+					}
+				}
+			}
+		}
+		if (canMeleeAttack(target, crosshairOnZealot, targetAngErr, settings.isMeleeWeave(), now, nextSpecialMeleeReadyMs)) {
 			queuedAttackClick = true;
-			nextSpecialMeleeReadyMs = now + 115L + random.nextInt(65);
-			pendingCastTargets.put(target.entityId(), new PendingTarget(target.x(), target.y(), target.z()));
+			nextSpecialMeleeReadyMs = now + 115L + random.nextInt(70);
+			pendingCastTargets.put(meleeEntityId, new PendingTarget(target.x(), target.y(), target.z()));
 			pendingCastAtMs = now;
 			MacroLogger.get().detail(String.format(Locale.ROOT,
-					"ZEALOT_SPECIAL_MELEE id=%d dist=%.1f err=%.1f crosshair=%s",
-					target.entityId(), target.distance(), targetAngErr, crosshairOnTarget));
+					"%s id=%d dist=%.1f err=%.1f crosshair=%s",
+					target.type() == ZealotType.SPECIAL ? "ZEALOT_SPECIAL_MELEE" : "ZEALOT_MELEE_WEAVE",
+					meleeEntityId, target.distance(), targetAngErr, crosshairOnZealot));
 			return true;
 		}
 		return false;
@@ -776,8 +817,11 @@ public final class ZealotController {
 		double warpPitch = warpPlan.lockedPitch();
 		aim.applyToPlayer(mc, warpYaw, warpPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
 
-		// Only keep walking forward during warp wait if solid ground exists ahead (void safety!).
-		if (ZealotSteering.hasSafeGroundAhead(mc, warpYaw)) {
+		boolean inWaterNow = isPlayerInWater(mc, player);
+		if (inWaterNow) {
+			// Keep swimming upward while waiting for water-rescue AOTE click
+			input.apply(mc, ZealotSteering.wasdForHeading(warpYaw, player.getYRot(), true));
+		} else if (ZealotSteering.hasSafeGroundAhead(mc, warpYaw)) {
 			input.apply(mc, ZealotSteering.wasdForHeading(warpYaw, player.getYRot(), false));
 		} else {
 			input.releaseMovement(mc);
@@ -785,13 +829,19 @@ public final class ZealotController {
 
 		double dist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
 		boolean holdingWarp = player.getInventory().getSelectedSlot() == warpSlotIdx;
-		// Re-validate full 7.2 m body-sweep corridor from current position before EVERY click (blocks wall-TPs on click #2!).
-		WarpPreview liveWarp = dist >= settings.getWeaponRange() * 0.72
-				? ZealotPathfinder.validateWarpCorridor(mc.level, player, player.getEyePosition(),
-						player.getYRot(), player.getXRot(), goalX, goalZ)
-				: null;
-		pathfinder.advance(player.getX(), player.getY(), player.getZ(), liveWarp);
-		boolean safeToContinue = liveWarp != null;
+		boolean safeToContinue;
+		if (waterRescueWarp) {
+			// Water-rescue warp aims straight up onto dry land (short 3..10 m climb out of deep pool)
+			safeToContinue = inWaterNow;
+		} else {
+			// Re-validate full 7.2 m body-sweep corridor from current position before EVERY click!
+			WarpPreview liveWarp = dist >= settings.getWeaponRange() * 0.72
+					? ZealotPathfinder.validateWarpCorridor(mc.level, player, player.getEyePosition(),
+							player.getYRot(), player.getXRot(), goalX, goalZ)
+					: null;
+			pathfinder.advance(player.getX(), player.getY(), player.getZ(), liveWarp);
+			safeToContinue = liveWarp != null;
+		}
 
 		Action action = warpPlan.tick(holdingWarp, safeToContinue);
 		switch (action) {
@@ -806,9 +856,71 @@ public final class ZealotController {
 				queuedSlot = weaponSlotIdx;
 				lastWarpBurstEndMs = now;
 				lastPathPlanMs = 0L; // Replan immediately from post-TP position
+				waterRescueWarp = false;
 				state = target != null ? State.ENGAGING : State.ROAMING;
 				resetStuckBaseline(player, now);
 			}
+		}
+	}
+
+	private static boolean isPlayerInWater(Minecraft mc, LocalPlayer player) {
+		return player.isInWater() || player.isUnderWater()
+				|| !mc.level.getFluidState(player.blockPosition()).isEmpty();
+	}
+
+	/** Swims upward toward the nearest dry shore block; uses Slot 2 AOTE rescue warp if stuck in a deep pool. */
+	private void tickWaterEscape(Minecraft mc, LocalPlayer player, int weaponSlotIdx, int warpSlotIdx, long now) {
+		input.setUseHeld(mc, false);
+		state = State.RECOVERING;
+		if (inWaterSinceMs == 0L) {
+			inWaterSinceMs = now;
+			MacroLogger.get().detail(String.format(Locale.ROOT,
+					"ZEALOT_WATER_ESCAPE start pos=(%.1f,%.1f,%.1f)", player.getX(), player.getY(), player.getZ()));
+		}
+		if (player.getInventory().getSelectedSlot() != weaponSlotIdx) {
+			queuedSlot = weaponSlotIdx;
+		}
+
+		Point shore = ZealotPathfinder.findNearestDryLand(mc, 14);
+		double swimYaw = shore != null
+				? RotationMath.wrapDegrees(RotationMath.targetYaw(shore.x() - player.getX(), shore.z() - player.getZ()))
+				: player.getYRot();
+		double shoreDist = shore != null ? shore.horizDist(player.getX(), player.getZ()) : 0.0;
+		double aimPitch = -8.0;
+		WarpPreview rescuePreview = null;
+
+		boolean canRescueWarp = shore != null && (now - inWaterSinceMs) >= WATER_WARP_RESCUE_MS
+				&& settings.isAutoWarp() && warpSlotIdx != weaponSlotIdx
+				&& (now - lastWarpBurstEndMs) >= WARP_BURST_COOLDOWN_MS
+				&& shoreDist >= 2.8 && shoreDist <= 12.0
+				&& !player.getInventory().getItem(warpSlotIdx).isEmpty();
+		if (canRescueWarp) {
+			net.minecraft.world.phys.Vec3 eye = player.getEyePosition();
+			net.minecraft.world.phys.Vec3 landTarget = new net.minecraft.world.phys.Vec3(
+					shore.x(), shore.y() + 1.35, shore.z());
+			if (ZealotTarget.hasLineOfSight(mc.level, player, eye, landTarget)) {
+				double rawPitch = RotationMath.targetPitch(landTarget.y - eye.y, shoreDist);
+				aimPitch = RotationMath.clamp(rawPitch, -42.0, 5.0);
+				rescuePreview = new WarpPreview(player.getX(), player.getY() + 0.4, player.getZ(),
+						shore.x(), shore.y(), shore.z(), swimYaw, aimPitch, shoreDist);
+			}
+		}
+
+		if (shore != null) {
+			pathfinder.publishDirect(shore.x(), shore.y(), shore.z(), true, rescuePreview, now);
+		}
+		aim.applyToPlayer(mc, swimYaw, aimPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
+		// Always hold Jump in water so Minecraft floats to surface and climbs over 1-block banks.
+		input.apply(mc, ZealotSteering.wasdForHeading(swimYaw, player.getYRot(), true));
+
+		if (rescuePreview != null
+				&& Math.abs(RotationMath.yawDelta(swimYaw, player.getYRot())) <= 12.0
+				&& Math.abs(aimPitch - player.getXRot()) <= 10.0) {
+			waterRescueWarp = true;
+			startWarpBurst(warpSlotIdx, 1, swimYaw, aimPitch);
+			MacroLogger.get().detail(String.format(Locale.ROOT,
+					"ZEALOT_WATER_WARP_RESCUE shore=(%.1f,%.1f,%.1f) dist=%.1f",
+					shore.x(), shore.y(), shore.z(), shoreDist));
 		}
 	}
 
@@ -944,21 +1056,38 @@ public final class ZealotController {
 	}
 
 	static double approachStopDistance(ZealotType type) {
-		return type == ZealotType.SPECIAL ? SPECIAL_MELEE_STOP_DIST : NORMAL_APPROACH_STOP_DIST;
+		return approachStopDistance(type, false, false, 10.0);
+	}
+
+	static double approachStopDistance(ZealotType type, boolean meleeWeave, boolean onCooldown, double horizDist) {
+		if (type == ZealotType.SPECIAL) {
+			return SPECIAL_MELEE_STOP_DIST;
+		}
+		if (meleeWeave && onCooldown && horizDist <= MELEE_WEAVE_TRIGGER_DIST) {
+			return MELEE_WEAVE_STOP_DIST;
+		}
+		return NORMAL_APPROACH_STOP_DIST;
 	}
 
 	static boolean canSpecialMelee(Candidate target, boolean crosshairOnTarget,
 			double angErrDeg, long nowMs, long nextMeleeReadyMs) {
-		if (target == null || target.type() != ZealotType.SPECIAL || !target.lineOfSight()) {
+		return canMeleeAttack(target, crosshairOnTarget, angErrDeg, false, nowMs, nextMeleeReadyMs);
+	}
+
+	static boolean canMeleeAttack(Candidate target, boolean crosshairOnZealot, double angErrDeg,
+			boolean meleeWeaveEnabled, long nowMs, long nextMeleeReadyMs) {
+		if (target == null || !target.lineOfSight() || nowMs < nextMeleeReadyMs) {
 			return false;
 		}
-		if (nowMs < nextMeleeReadyMs) {
+		if (target.type() == ZealotType.SPECIAL) {
+			return crosshairOnZealot
+					|| (target.distance() <= SPECIAL_MELEE_RANGE && angErrDeg <= SPECIAL_MELEE_AIM_TOLERANCE_DEG);
+		}
+		if (!meleeWeaveEnabled) {
 			return false;
 		}
-		if (crosshairOnTarget) {
-			return true;
-		}
-		return target.distance() <= SPECIAL_MELEE_RANGE && angErrDeg <= SPECIAL_MELEE_AIM_TOLERANCE_DEG;
+		return crosshairOnZealot
+				|| (target.distance() <= MELEE_WEAVE_RANGE && angErrDeg <= MELEE_WEAVE_AIM_TOLERANCE_DEG);
 	}
 
 	private String validateSession(Minecraft mc) {

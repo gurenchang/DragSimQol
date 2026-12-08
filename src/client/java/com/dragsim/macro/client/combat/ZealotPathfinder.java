@@ -35,6 +35,8 @@ public final class ZealotPathfinder {
 	private static final double WALL_ADJACENT_PENALTY = 0.85;
 	/** Soft penalty for walking along a cliff/void rim. */
 	private static final double CLIFF_ADJACENT_PENALTY = 2.6;
+	/** Soft penalty for walking along the edge of water pools (e.g. Bruiser Hideout). */
+	private static final double WATER_ADJACENT_PENALTY = 2.2;
 	/** Small cost for jumping up 1 block so flat paths around bumps are preferred. */
 	private static final double STEP_UP_PENALTY = 0.65;
 	/** Minimum unobstructed corridor distance required before firing an AOTE/AOTV warp (eliminates wall-TPs!). */
@@ -58,6 +60,8 @@ public final class ZealotPathfinder {
 		double blockHeight(int x, int y, int z);
 		/** Whether the chunk containing (x, y, z) is loaded. */
 		boolean isLoaded(int x, int y, int z);
+		/** Whether (x, y, z) contains water/lava fluid. */
+		default boolean isFluid(int x, int y, int z) { return false; }
 	}
 
 	public record Point(double x, double y, double z, boolean jumpNode) {
@@ -116,6 +120,55 @@ public final class ZealotPathfinder {
 
 	public void clear() {
 		current = PathSnapshot.empty();
+	}
+
+	/** Publishes a direct 1-leg escape path (e.g. water-to-shore climb) for the 3D visualizer. */
+	public void publishDirect(double goalX, double goalY, double goalZ, boolean jump, WarpPreview warp, long nowMs) {
+		current = new PathSnapshot(List.of(new Point(goalX, goalY, goalZ, jump)),
+				0, goalX, goalY, goalZ, warp, false, 1, nowMs);
+	}
+
+	/** Finds the nearest dry, standable shore block from the player's water position (for swim/warp escape). */
+	public static Point findNearestDryLand(Minecraft mc, int maxRadius) {
+		if (mc == null || mc.player == null || mc.level == null) return null;
+		return findNearestDryLand(clientWorldView(mc.level),
+				mc.player.getX(), mc.player.getY(), mc.player.getZ(), maxRadius);
+	}
+
+	/** Pure nearest dry-shore search: prioritizes closest accessible low-climb banks around a water pool. */
+	public static Point findNearestDryLand(WorldView world, double px, double py, double pz, int maxRadius) {
+		int cx = (int) Math.floor(px);
+		int cy = (int) Math.floor(py + 0.2);
+		int cz = (int) Math.floor(pz);
+		Point best = null;
+		double bestScore = Double.MAX_VALUE;
+		for (int r = 1; r <= maxRadius; r++) {
+			for (int dx = -r; dx <= r; dx++) {
+				for (int dz = -r; dz <= r; dz++) {
+					if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
+					int x = cx + dx;
+					int z = cz + dz;
+					for (int dy = -1; dy <= 4; dy++) {
+						int y = cy + dy;
+						if (!isStandable(world, x, y, z)) continue;
+						// Prefer shore blocks near the player's height (easy swim-jump out over 1-block bank)
+						double dist = Math.hypot(x + 0.5 - px, z + 0.5 - pz);
+						double climbPen = dy > 1 ? (dy - 1) * 2.5 : (dy < 0 ? 0.5 : 0.0);
+						double score = dist + climbPen;
+						if (score < bestScore) {
+							bestScore = score;
+							best = new Point(x + 0.5, y, z + 0.5, dy >= 1);
+						}
+						break;
+					}
+				}
+			}
+			// Early exit once a close low-bank shore is found on an inner ring
+			if (best != null && bestScore <= r + 1.5) {
+				break;
+			}
+		}
+		return best;
 	}
 
 	/** Computes (or updates) a 3D smoothed path in the live Minecraft world. */
@@ -498,11 +551,11 @@ public final class ZealotPathfinder {
 		for (int[] c : CARDINALS) {
 			int ax = x + c[0];
 			int az = z + c[1];
-			// Wall/pillar/overhanging block right beside us
-			if (!isBodyClear(world, ax, y, az)) {
+			if (world.isFluid(ax, y, az) || world.isFluid(ax, y - 1, az)) {
+				pen += WATER_ADJACENT_PENALTY;
+			} else if (!isBodyClear(world, ax, y, az)) {
 				pen += WALL_ADJACENT_PENALTY;
 			} else if (!hasGroundWithin(world, ax, y - 1, az, MAX_DROP_BLOCKS)) {
-				// Cliff/void drop right beside us
 				pen += CLIFF_ADJACENT_PENALTY;
 			}
 		}
@@ -520,6 +573,9 @@ public final class ZealotPathfinder {
 
 	static boolean isStandable(WorldView world, int x, int y, int z) {
 		if (!world.isLoaded(x, y, z)) return false;
+		if (world.isFluid(x, y, z) || world.isFluid(x, y + 1, z) || world.isFluid(x, y - 1, z)) {
+			return false;
+		}
 		// Floor below must have solid collision; feet & head must be passable (<=0.55 slab at feet allowed).
 		return world.blockHeight(x, y - 1, z) > 0.55
 				&& world.blockHeight(x, y, z) <= 0.55
@@ -552,10 +608,12 @@ public final class ZealotPathfinder {
 			BlockPos pos = new BlockPos(bx, sy - dy, bz);
 			if (!level.isLoaded(pos)) return false;
 			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
-				// Confirm 2-block headroom above the floor we'd land on
+				// Confirm 2-block dry headroom above the floor we'd land on
 				BlockPos head1 = pos.above();
 				BlockPos head2 = pos.above(2);
-				return level.getBlockState(head1).getCollisionShape(level, head1).isEmpty()
+				return level.getFluidState(head1).isEmpty()
+						&& level.getFluidState(head2).isEmpty()
+						&& level.getBlockState(head1).getCollisionShape(level, head1).isEmpty()
 						&& level.getBlockState(head2).getCollisionShape(level, head2).isEmpty();
 			}
 		}
@@ -579,6 +637,12 @@ public final class ZealotPathfinder {
 			public boolean isLoaded(int x, int y, int z) {
 				scratch.set(x, y, z);
 				return level.isLoaded(scratch);
+			}
+
+			@Override
+			public boolean isFluid(int x, int y, int z) {
+				scratch.set(x, y, z);
+				return !level.getFluidState(scratch).isEmpty();
 			}
 		};
 	}
