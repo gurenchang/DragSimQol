@@ -300,7 +300,10 @@ final class MacroPages {
 		s.add(ctx.header("Movement & aim"));
 		s.add(ctx.checkedToggle("Auto Roam", "Patrol the Dragon's Nest ring automatically when no Zealots are in sight",
 				settings::isRoamWhenEmpty, settings::setRoamWhenEmpty));
-		s.add(ctx.checkedSlider("Turn Speed", "Maximum yaw turn rate", "turn speed",
+		s.add(ctx.checkedToggle("Path Visualizer",
+				"Show the live 3D A* path ribbon, jump markers and warp corridor arc in-world",
+				settings::isShowPathVisualizer, settings::setShowPathVisualizer));
+		s.add(ctx.checkedSlider("Turn Speed", "Reference turn speed (large flicks accelerate naturally)", "turn speed",
 				ZealotSettings.MIN_TURN_SPEED_DPS, ZealotSettings.MAX_TURN_SPEED_DPS, 10,
 				settings::getTurnSpeedDps, settings::setTurnSpeedDps,
 				v -> String.format(Locale.ROOT, "%.0f deg/s", v)));

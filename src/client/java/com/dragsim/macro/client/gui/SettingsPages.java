@@ -18,6 +18,8 @@ final class SettingsPages {
 			.map(a -> a.label).toArray(String[]::new);
 	private static final String[] CAPE_LABELS = Arrays.stream(Cosmetics.Cape.values())
 			.map(c -> c.label).toArray(String[]::new);
+	private static final String[] ESP_LABELS = Arrays.stream(EspMode.values())
+			.map(m -> m.label).toArray(String[]::new);
 
 	private final GuiPageContext ctx;
 
@@ -42,12 +44,18 @@ final class SettingsPages {
 					GuiTheme.apply(accent);
 					ctx.updateConfig(c -> c.themeAccent = accent.name());
 				}));
-		s.add(ctx.checkedToggle("Zealot ESP", "Draw corner brackets around nearby Zealots and the active target",
-				() -> MacroConfig.get().getEspMode() != EspMode.OFF && zealotSettings.isEspEnabled(),
+		s.add(ctx.dropdown("Zealot ESP",
+				"Modern 3D halos, glowing target lock, bounce tethers, Special beam and glass pill tags",
+				ESP_LABELS,
+				() -> zealotSettings.isEspEnabled() ? MacroConfig.get().getEspMode().label : EspMode.OFF.label,
 				v -> {
-					MacroConfig.get().setEspMode(v ? EspMode.NORMAL : EspMode.OFF);
-					return zealotSettings.setEspEnabled(v);
+					EspMode mode = EspMode.fromLabelOrName(v);
+					MacroConfig.get().setEspMode(mode);
+					zealotSettings.setEspEnabled(mode != EspMode.OFF);
 				}));
+		s.add(ctx.checkedToggle("Zealot Path Visualizer",
+				"Render the 3D A* path ribbon, jump markers and AOTE warp trajectory arc in the world",
+				zealotSettings::isShowPathVisualizer, zealotSettings::setShowPathVisualizer));
 		s.add(ctx.configToggle("Special Highlight", "Purple highlight for Special Zealots",
 				c -> c.specialEspHighlight, (c, v) -> c.specialEspHighlight = v));
 		s.add(ctx.configToggle("Target Highlight", "Glowing outline on the block the macro is mining",

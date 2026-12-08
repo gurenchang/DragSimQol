@@ -63,14 +63,15 @@ class CoreUtilitiesTest {
 		assertEquals(10.0, cfg.getAutoClickerMaxCps(), 1e-9);
 		assertEquals(10.0, cfg.getAutoClickerMinCps(), 1e-9);
 
-		// Legacy "DEBUG" espMode migrates cleanly to NORMAL
-		MacroConfig legacyDebug = MacroConfig.fromJson("{\"espMode\":\"DEBUG\"}");
-		assertEquals(EspMode.NORMAL, legacyDebug.getEspMode());
+		// Legacy "NORMAL" and "DEBUG" espMode values migrate cleanly to MODERN
+		assertEquals(EspMode.MODERN, MacroConfig.fromJson("{\"espMode\":\"NORMAL\"}").getEspMode());
+		assertEquals(EspMode.MODERN, MacroConfig.fromJson("{\"espMode\":\"DEBUG\"}").getEspMode());
+		assertEquals(EspMode.MINIMAL, MacroConfig.fromJson("{\"espMode\":\"MINIMAL\"}").getEspMode());
 
 		// Round-trip serialization preserves defaults & values
-		cfg.espMode = EspMode.NORMAL.name();
+		cfg.espMode = EspMode.MODERN.name();
 		MacroConfig reloaded = MacroConfig.fromJson(MacroConfig.toJson(cfg));
-		assertEquals(EspMode.NORMAL, reloaded.getEspMode());
+		assertEquals(EspMode.MODERN, reloaded.getEspMode());
 		assertTrue(reloaded.breakResetFix);
 	}
 }

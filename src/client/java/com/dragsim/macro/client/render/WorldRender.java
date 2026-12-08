@@ -93,6 +93,32 @@ public final class WorldRender {
 		}
 	}
 
+	/** Draws sleek 3D L-brackets at all 8 corners of a box (fraction {@code frac} of each edge's length). */
+	public static void drawCornerBrackets(VertexConsumer c, PoseStack.Pose pose, double[][] k,
+			double frac, int color, float width) {
+		double f = Math.max(0.05, Math.min(0.45, frac));
+		for (int[] e : BOX_EDGES) {
+			segment(c, pose, k[e[0]], k[e[1]], f, color, width);
+			segment(c, pose, k[e[1]], k[e[0]], f, color, width);
+		}
+	}
+
+	/** Draws a horizontal 3D circle ring centered at camera-relative {@code (cx, cy, cz)}. */
+	public static void drawRing(VertexConsumer c, PoseStack.Pose pose,
+			double cx, double cy, double cz, double radius, int segments, int color, float width) {
+		int segs = Math.max(6, segments);
+		double prevX = cx + radius;
+		double prevZ = cz;
+		for (int i = 1; i <= segs; i++) {
+			double ang = (2.0 * Math.PI * i) / segs;
+			double nx = cx + Math.cos(ang) * radius;
+			double nz = cz + Math.sin(ang) * radius;
+			segment(c, pose, prevX, cy, prevZ, nx, cy, nz, color, width);
+			prevX = nx;
+			prevZ = nz;
+		}
+	}
+
 	/** Draws a line segment from {@code from} toward {@code to}, covering fraction {@code t} of the length. */
 	public static void segment(VertexConsumer c, PoseStack.Pose pose, double[] from, double[] to, double t,
 			int color, float width) {

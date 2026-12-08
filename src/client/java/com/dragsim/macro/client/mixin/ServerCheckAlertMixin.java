@@ -1,12 +1,14 @@
 package com.dragsim.macro.client.mixin;
 
 import com.dragsim.macro.client.alert.AlertMonitor;
+import com.dragsim.macro.client.combat.ZealotController;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
@@ -171,6 +173,21 @@ abstract class ServerCheckAlertMixin {
 		AlertMonitor monitor = AlertMonitor.get();
 		if (monitor == null || !monitor.watchesStaffCheck()) return;
 		monitor.onStaffCheckText(Minecraft.getInstance(), "subtitle", packet.text().getString());
+	}
+
+	// Action bar text (DragSim sends live Mana here via SetActionBarTextPacket, not SystemChat overlay).
+	@Inject(method = "setActionBarText", at = @At("TAIL"))
+	private void dragsim$afterActionBar(ClientboundSetActionBarTextPacket packet, CallbackInfo ci) {
+		if (packet.text() == null) return;
+		String text = packet.text().getString();
+		ZealotController zealot = ZealotController.get();
+		if (zealot != null) {
+			zealot.onGameMessage(text, true);
+		}
+		AlertMonitor monitor = AlertMonitor.get();
+		if (monitor != null && monitor.watchesStaffCheck()) {
+			monitor.onStaffCheckText(Minecraft.getInstance(), "action bar", text);
+		}
 	}
 
 	// Server-opened container (the staff check terminal). Opening it stops the macros, so check before.

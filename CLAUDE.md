@@ -116,10 +116,11 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
     (`dragsimmacro-zealot.json`, replay-calibrated defaults), `ZealotType` (`NORMAL`, `BRUISER`, `SPECIAL` + live HP
     parsing), `ZealotTarget` (world scan + Y-band + pitch filter + per-entity torso aim height + collider LOS),
     `ZealotTargetSelector` (cluster-aware bounce scoring + stickiness + ignore memory), `WeaponLoreParser`
-    (caches `Cooldown: Xs` / `Mana Cost` from item lore + live action-bar mana enforcement), `ZealotRoamer`
-    (Dragon's Nest 8-sector ring + Bruiser Hideout ring; returns null outside arenas), `ZealotSteering` (shoulder-width
-    slab-aware whisker avoidance with side hysteresis, cliff/void guards on all paths, run-and-gun WASD projection,
-    AOTE/AOTV 12.5 m warp safety raycast), `ZealotWarpPlan` (exact-tick randomized warp burst state machine),
+    (caches `Cooldown: Xs` / `Mana Cost` from item lore + live action-bar mana via `SetActionBarTextPacket`),
+    `ZealotPathfinder` (3D A* with wall/cliff clearance costs, width-aware string-pulling, and 7.2 m body-sweep
+    corridor-verified AOTE/AOTV warp planning), `ZealotRoamer` (Dragon's Nest 8-sector ring + Bruiser Hideout ring;
+    returns null outside arenas), `ZealotSteering` (shoulder-width slab-aware whisker safety guard + cliff/void checks),
+    `ZealotWarpPlan` (exact-tick randomized warp burst state machine),
     `ZealotAim` (`MiningBotRotation` quintic minimum-jerk + `MiningBotHandTremor` + `MiningBotMouseSteps` + external
     rotation re-sync + `MiningCameraSmoothing.Owner.ZEALOT`), `ZealotInputSession` (movement + hold-use `HeldKeySlot`),
     `ZealotStats` + `ZealotHud`, `ZealotCommand` (`/zealot`), `ItemInspectCommand`.
@@ -136,11 +137,12 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
     `/spawnlog` (`SpawnLogCommand`). Alert thresholds come from replays / logs of normal play (comments say which);
     measure again before changing them.
   - `render/` — Visuals & Overlays: `ScreenProjection` (shared world-to-screen projection), `WorldRender` (shared 3D
-    box/edge/see-through `RenderType` & waypoint label helpers), `TargetBlockHighlight` (in-world, `BEFORE_GIZMOS`),
-    `CornerEspOverlay` (wired to `ZealotController` with `TARGET ×N` cluster badges), `ToastOverlay`, `AlertFlash`
-    (red screen-edge pulse), `DragonSpawnTimer` → `DragonSpawnOverlay` (8th Summoning Eye → dragon in 170 server ticks,
-    spec in `docs/DRAGON_SPAWN_TIMER.ja.md`), `MiningSpotWaypointOverlay` (Amethyst Block / Crying Obsidian spots),
-    `Cosmetics`, `ChinaHatLayer`, `FullbrightLightmapPolicy`.
+    box/edge/bracket/ring/see-through `RenderType` & waypoint label helpers), `TargetBlockHighlight` (in-world, `BEFORE_GIZMOS`),
+    `ZealotEspOverlay` (modern interpolated 3D halos, target lock shell, bounce tethers, Special beam + glass pill badges),
+    `ZealotPathOverlay` (in-world 3D A* path ribbon, flow pulse, jump markers & warp trajectory arc), `ToastOverlay`,
+    `AlertFlash` (red screen-edge pulse), `DragonSpawnTimer` → `DragonSpawnOverlay` (8th Summoning Eye → dragon in 170
+    server ticks, spec in `docs/DRAGON_SPAWN_TIMER.ja.md`), `MiningSpotWaypointOverlay` (Amethyst Block / Crying Obsidian
+    spots), `Cosmetics`, `ChinaHatLayer`, `FullbrightLightmapPolicy`.
   - `mixin/` — listed in `src/main/resources/dragsimmacro.client.mixins.json`.
   - `gui/` — 5-page settings screen (`DragsimMacroScreen`, `GuiPage`, `GuiPageContext`, `MacroPages`, `SettingsPages`,
     `GuiWidgets`, `GuiPaint`, `GuiTheme`, `GuiContent`, `GuiLayout`, `RouteEditorSetting`, `UiFont`).

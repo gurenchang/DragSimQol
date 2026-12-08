@@ -21,7 +21,7 @@ public final class MacroConfig {
 	private static MacroConfig instance;
 
 	// ==== Display / QoL ====
-	public String espMode = "NORMAL";
+	public String espMode = "MODERN";
 	public boolean specialEspHighlight = true;
 	/** Client-only lightmap boost; default OFF and independent from macro state. */
 	public boolean fullbrightEnabled = false;
@@ -146,12 +146,7 @@ public final class MacroConfig {
 	}
 
 	public EspMode getEspMode() {
-		if (espMode == null || espMode.isEmpty()) return EspMode.OFF;
-		try {
-			return EspMode.valueOf(espMode);
-		} catch (IllegalArgumentException e) {
-			return "DEBUG".equalsIgnoreCase(espMode) ? EspMode.NORMAL : EspMode.OFF;
-		}
+		return EspMode.fromLabelOrName(espMode);
 	}
 
 	public void setEspMode(EspMode mode) {

@@ -77,6 +77,15 @@ public final class ZealotCommand {
 									saveFeedback(ctx.getSource(), bot.getSettings().setTargetBruiser(false), "Zealot Bruiser OFF");
 									return Command.SINGLE_SUCCESS;
 								})))
+						.then(ClientCommands.literal("path")
+								.then(ClientCommands.literal("on").executes(ctx -> {
+									saveFeedback(ctx.getSource(), bot.getSettings().setShowPathVisualizer(true), "Path Visualizer ON");
+									return Command.SINGLE_SUCCESS;
+								}))
+								.then(ClientCommands.literal("off").executes(ctx -> {
+									saveFeedback(ctx.getSource(), bot.getSettings().setShowPathVisualizer(false), "Path Visualizer OFF");
+									return Command.SINGLE_SUCCESS;
+								})))
 						.then(ClientCommands.literal("range")
 								.then(ClientCommands.argument("blocks", DoubleArgumentType.doubleArg(
 												ZealotSettings.MIN_SCAN_RANGE, ZealotSettings.MAX_SCAN_RANGE))

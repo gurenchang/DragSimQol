@@ -86,6 +86,7 @@ public final class ZealotSettings {
 	private boolean mouseSteps = true;
 	private boolean espEnabled = true;
 	private boolean hudEnabled = true;
+	private boolean showPathVisualizer = true;
 
 	public ZealotSettings() {
 		this(null);
@@ -123,6 +124,7 @@ public final class ZealotSettings {
 	public boolean isMouseSteps() { return mouseSteps; }
 	public boolean isEspEnabled() { return espEnabled; }
 	public boolean isHudEnabled() { return hudEnabled; }
+	public boolean isShowPathVisualizer() { return showPathVisualizer; }
 
 	public boolean isTargetEnabled(ZealotType type) {
 		if (type == null) return false;
@@ -247,6 +249,11 @@ public final class ZealotSettings {
 		return persist(() -> hudEnabled = v, () -> hudEnabled = prev);
 	}
 
+	public boolean setShowPathVisualizer(boolean v) {
+		boolean prev = showPathVisualizer;
+		return persist(() -> showPathVisualizer = v, () -> showPathVisualizer = prev);
+	}
+
 	private synchronized boolean persist(Runnable apply, Runnable revert) {
 		apply.run();
 		if (save()) {
@@ -301,6 +308,7 @@ public final class ZealotSettings {
 		mouseSteps = readBool(o, "mouseSteps", true);
 		espEnabled = readBool(o, "espEnabled", true);
 		hudEnabled = readBool(o, "hudEnabled", true);
+		showPathVisualizer = readBool(o, "showPathVisualizer", true);
 	}
 
 	public synchronized boolean save() {
@@ -336,6 +344,7 @@ public final class ZealotSettings {
 		o.addProperty("mouseSteps", mouseSteps);
 		o.addProperty("espEnabled", espEnabled);
 		o.addProperty("hudEnabled", hudEnabled);
+		o.addProperty("showPathVisualizer", showPathVisualizer);
 		return AtomicJsonFile.GSON.toJson(o);
 	}
 

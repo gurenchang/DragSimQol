@@ -4,6 +4,9 @@ import com.dragsim.macro.client.alert.AlertMonitor;
 import com.dragsim.macro.client.combat.WeaponLoreParser.AbilityInfo;
 import com.dragsim.macro.client.combat.WeaponLoreParser.ManaReading;
 import com.dragsim.macro.client.combat.ZealotInputSession.MoveWant;
+import com.dragsim.macro.client.combat.ZealotPathfinder.PathSnapshot;
+import com.dragsim.macro.client.combat.ZealotPathfinder.Point;
+import com.dragsim.macro.client.combat.ZealotPathfinder.WarpPreview;
 import com.dragsim.macro.client.combat.ZealotRoamer.Waypoint;
 import com.dragsim.macro.client.combat.ZealotTarget.Candidate;
 import com.dragsim.macro.client.combat.ZealotTargetSelector.Selection;
@@ -79,12 +82,15 @@ public final class ZealotController {
 	private static final int LORE_REFRESH_TICKS = 20;
 	/** Passive ESP scan interval when the bot is idle (ticks). */
 	private static final int IDLE_ESP_SCAN_TICKS = 5;
+	/** Periodic 3D A* path refresh interval (ms). */
+	private static final long PATH_REPLAN_INTERVAL_MS = 300L;
 
 	private static volatile ZealotController instance;
 
 	private final ZealotSettings settings = new ZealotSettings();
 	private final ZealotTargetSelector selector = new ZealotTargetSelector();
 	private final ZealotRoamer roamer = new ZealotRoamer();
+	private final ZealotPathfinder pathfinder = new ZealotPathfinder();
 	private final ZealotSteering steering = new ZealotSteering();
 	private final ZealotWarpPlan warpPlan = new ZealotWarpPlan();
 	private final ZealotAim aim = new ZealotAim();
@@ -151,6 +157,11 @@ public final class ZealotController {
 	private double recoveryStartZ;
 	private double recoveryYaw;
 
+	// Path replan tracking
+	private long lastPathPlanMs;
+	private double lastPathGoalX;
+	private double lastPathGoalZ;
+
 	public ZealotController() {
 		instance = this;
 		settings.load();
@@ -164,6 +175,7 @@ public final class ZealotController {
 	public String getStopReason() { return stopReason; }
 	public List<Candidate> getLastCandidates() { return lastCandidates; }
 	public Candidate getCurrentTarget() { return currentTarget; }
+	public PathSnapshot getPathSnapshot() { return pathfinder.snapshot(); }
 	public long getWeaponCooldownMs() { return lastWeaponCooldownMs; }
 
 	public long msUntilNextCast(long nowMs) {
@@ -219,8 +231,10 @@ public final class ZealotController {
 		manaUnavailableLogged = false;
 		selector.reset();
 		roamer.reset();
+		pathfinder.clear();
 		steering.reset();
 		warpPlan.reset();
+		lastPathPlanMs = 0L;
 		aim.syncTo(mc.player.getYRot(), mc.player.getXRot());
 		stats.start(now);
 
@@ -274,6 +288,7 @@ public final class ZealotController {
 		warpPlan.reset();
 
 		input.releaseAll(mc);
+		pathfinder.clear();
 		steering.reset();
 		aim.reset();
 		stats.stop(now);
@@ -408,6 +423,7 @@ public final class ZealotController {
 					&& recoveryMoved >= RECOVERY_CLEAR_DIST;
 			if (now >= recoveryUntilMs || clearedEarly) {
 				state = target != null ? State.ENGAGING : State.ROAMING;
+				lastPathPlanMs = 0L;
 				resetStuckBaseline(player, now);
 			} else {
 				// Re-check cliff safety on every recovery tick — NEVER walk/jump into the void!
@@ -434,12 +450,14 @@ public final class ZealotController {
 			}
 		}
 
-		// 4. Determine movement goal (target or patrol ring)
+		// 4. Determine 3D movement goal (target or patrol ring)
 		double goalX;
+		double goalY;
 		double goalZ;
 		if (target != null) {
 			state = State.ENGAGING;
 			goalX = target.x();
+			goalY = target.y();
 			goalZ = target.z();
 		} else if (settings.isRoamWhenEmpty()) {
 			state = State.ROAMING;
@@ -447,36 +465,58 @@ public final class ZealotController {
 					player.getYRot(), settings.isTargetBruiser());
 			if (wp == null) {
 				// Outside known End arenas: stay put and hand camera control back to the player.
+				pathfinder.clear();
 				input.releaseAll(mc);
 				aim.releaseCamera();
 				resetStuckBaseline(player, now);
 				return;
 			}
 			goalX = wp.x();
+			goalY = wp.y();
 			goalZ = wp.z();
 		} else {
 			// Roam OFF & no target: release keys AND invalidate camera smoothing so mouse look stays free.
 			state = State.ROAMING;
+			pathfinder.clear();
 			input.releaseAll(mc);
 			aim.releaseCamera();
 			resetStuckBaseline(player, now);
 			return;
 		}
 
-		double goalYaw = RotationMath.wrapDegrees(
-				RotationMath.targetYaw(goalX - player.getX(), goalZ - player.getZ()));
+		// 5. 3D A* + string-pulled pathfinding with periodic & goal-shift replanning
+		PathSnapshot path = updatePath(mc, player, goalX, goalY, goalZ, now);
 		double goalHorizDist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
 
-		// 5. Obstacle-avoiding travel heading (width-aware, cliff-safe, side hysteresis)
-		ZealotSteering.Plan steer = steering.steerAroundObstacles(mc, goalYaw, now);
-		double moveYaw = steer.steeredYaw();
+		Point nextNode = path.activeWaypoint();
+		double navX = nextNode != null ? nextNode.x() : goalX;
+		double navZ = nextNode != null ? nextNode.z() : goalZ;
+		double pathYaw = RotationMath.wrapDegrees(
+				RotationMath.targetYaw(navX - player.getX(), navZ - player.getZ()));
+		boolean pathJumpHint = nextNode != null && nextNode.jumpNode()
+				&& player.onGround() && nextNode.horizDist(player.getX(), player.getZ()) <= 2.3;
 
-		// 6. Camera aim: aim directly at visible targets within ~1.15x weapon range; cruise along path otherwise
+		// Local reactive safety guard (cliff safety + dynamic obstacles like freshly placed Golem blocks)
+		ZealotSteering.Plan steer = steering.steerAroundObstacles(mc, pathYaw, now);
+		double moveYaw = steer.steeredYaw();
+		boolean needsJump = steer.needsJump() || (pathJumpHint && !steer.pathBlocked());
+
+		// Evaluate path-aligned warp corridor (requires >= 7.2 m full body-sweep clearance; eliminates wall-TPs!)
+		boolean warpAllowedNow = canConsiderWarp(player, goalHorizDist, warpSlotIdx, weaponSlotIdx, now);
+		WarpPreview warpPreview = warpAllowedNow
+				? ZealotPathfinder.planWarpAlongPath(mc, path, settings.getWarpMinDistance())
+				: null;
+		path = pathfinder.advance(player.getX(), player.getY(), player.getZ(), warpPreview);
+
+		// 6. Camera aim: shootable targets first, else pre-align onto clear warp corridor, else cruise path
 		double desiredCamYaw;
 		double desiredCamPitch;
 		if (target != null && target.lineOfSight() && target.distance() <= settings.getWeaponRange() * 1.15) {
 			desiredCamYaw = target.yaw();
 			desiredCamPitch = target.pitch();
+		} else if (warpPreview != null) {
+			desiredCamYaw = warpPreview.yaw();
+			desiredCamPitch = warpPreview.pitch();
 		} else {
 			desiredCamYaw = moveYaw;
 			desiredCamPitch = cruisePitchDeg;
@@ -488,9 +528,9 @@ public final class ZealotController {
 		boolean shouldMove = !steer.pathBlocked()
 				&& (target == null || target.horizontalDist() > stopDist || !target.lineOfSight());
 		if (shouldMove) {
-			MoveWant move = ZealotSteering.wasdForHeading(moveYaw, player.getYRot(), steer.needsJump());
+			MoveWant move = ZealotSteering.wasdForHeading(moveYaw, player.getYRot(), needsJump);
 			input.apply(mc, move);
-			checkStuck(mc, player, target, shootable, goalYaw, now);
+			checkStuck(mc, player, target, shootable, pathYaw, now);
 		} else {
 			input.releaseMovement(mc);
 			resetStuckBaseline(player, now);
@@ -501,14 +541,28 @@ public final class ZealotController {
 			return;
 		}
 
-		// 9. Trigger Slot 2 AOTE/AOTV warp burst along the obstacle-cleared heading using actual camera orientation
-		if (shouldStartWarp(mc, player, goalX, goalZ, goalHorizDist, moveYaw, warpSlotIdx, weaponSlotIdx, now)) {
+		// 9. Trigger Slot 2 AOTE/AOTV warp ONLY along a corridor-verified clear path with aligned camera
+		if (warpPreview != null && isWarpAlignedAndValid(mc, player, warpPreview, goalX, goalZ)) {
 			input.setUseHeld(mc, false);
 			int extra = (int) Math.floor((goalHorizDist - settings.getWarpMinDistance()) / 8.0);
 			int desiredClicks = Math.max(1, Math.min(settings.getWarpMaxChained(), 1 + extra));
-			double warpPitch = RotationMath.clamp(player.getXRot(), 1.5, 10.0);
-			startWarpBurst(warpSlotIdx, desiredClicks, moveYaw, warpPitch);
+			startWarpBurst(warpSlotIdx, desiredClicks, warpPreview.yaw(), warpPreview.pitch());
 		}
+	}
+
+	private PathSnapshot updatePath(Minecraft mc, LocalPlayer player, double goalX, double goalY, double goalZ, long now) {
+		PathSnapshot cur = pathfinder.snapshot();
+		boolean goalShifted = Math.hypot(goalX - lastPathGoalX, goalZ - lastPathGoalZ) > 2.2;
+		boolean stale = (now - lastPathPlanMs) >= PATH_REPLAN_INTERVAL_MS;
+		boolean deviated = cur.isValid() && cur.activeWaypoint() != null
+				&& cur.activeWaypoint().horizDist(player.getX(), player.getZ()) > 16.0;
+		if (!cur.isValid() || goalShifted || stale || deviated) {
+			cur = pathfinder.plan(mc, goalX, goalY, goalZ, now);
+			lastPathPlanMs = now;
+			lastPathGoalX = goalX;
+			lastPathGoalZ = goalZ;
+		}
+		return pathfinder.advance(player.getX(), player.getY(), player.getZ(), cur.warpPreview());
 	}
 
 	/**
@@ -671,19 +725,23 @@ public final class ZealotController {
 		currentTarget = null;
 	}
 
-	private boolean shouldStartWarp(Minecraft mc, LocalPlayer player, double goalX, double goalZ,
-			double goalHorizDist, double moveYaw, int warpSlotIdx, int weaponSlotIdx, long now) {
+	private boolean canConsiderWarp(LocalPlayer player, double goalHorizDist,
+			int warpSlotIdx, int weaponSlotIdx, long now) {
 		if (!settings.isAutoWarp() || warpSlotIdx == weaponSlotIdx) return false;
 		if (now - lastWarpBurstEndMs < WARP_BURST_COOLDOWN_MS) return false;
 		if (goalHorizDist < settings.getWarpMinDistance()) return false;
 		ItemStack warpStack = player.getInventory().getItem(warpSlotIdx);
 		if (warpStack == null || warpStack.isEmpty()) return false;
 		int requiredMana = Math.max(settings.getMinManaForWarp(), Math.max(0, warpManaCost));
-		if (hasFreshMana(now) && stats.manaCurrent() < requiredMana) return false;
-		// Verify camera is already aligned with the obstacle-cleared direction & reasonable pitch BEFORE switching.
-		if (Math.abs(RotationMath.yawDelta(moveYaw, player.getYRot())) > 14.0) return false;
-		if (player.getXRot() < -10.0 || player.getXRot() > 20.0) return false;
-		return ZealotSteering.isWarpSafe(mc, player.getYRot(), player.getXRot(), goalX, goalZ);
+		return !hasFreshMana(now) || stats.manaCurrent() >= requiredMana;
+	}
+
+	private static boolean isWarpAlignedAndValid(Minecraft mc, LocalPlayer player, WarpPreview preview,
+			double goalX, double goalZ) {
+		if (Math.abs(RotationMath.yawDelta(preview.yaw(), player.getYRot())) > 10.0) return false;
+		if (Math.abs(preview.pitch() - player.getXRot()) > 6.0) return false;
+		return ZealotPathfinder.validateWarpCorridor(mc.level, player, player.getEyePosition(),
+				player.getYRot(), player.getXRot(), goalX, goalZ) != null;
 	}
 
 	private void startWarpBurst(int warpSlotIdx, int clicks, double lockedYaw, double lockedPitch) {
@@ -713,7 +771,7 @@ public final class ZealotController {
 			}
 		}
 
-		// Hold aim on the locked obstacle-cleared warp orientation (do NOT snap toward raw goal through a pillar).
+		// Hold aim on the locked path-corridor warp orientation (never snap into a wall/pillar).
 		double warpYaw = warpPlan.lockedYaw();
 		double warpPitch = warpPlan.lockedPitch();
 		aim.applyToPlayer(mc, warpYaw, warpPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
@@ -727,8 +785,13 @@ public final class ZealotController {
 
 		double dist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
 		boolean holdingWarp = player.getInventory().getSelectedSlot() == warpSlotIdx;
-		boolean safeToContinue = dist >= settings.getWeaponRange() * 0.72
-				&& ZealotSteering.isWarpSafe(mc, player.getYRot(), player.getXRot(), goalX, goalZ);
+		// Re-validate full 7.2 m body-sweep corridor from current position before EVERY click (blocks wall-TPs on click #2!).
+		WarpPreview liveWarp = dist >= settings.getWeaponRange() * 0.72
+				? ZealotPathfinder.validateWarpCorridor(mc.level, player, player.getEyePosition(),
+						player.getYRot(), player.getXRot(), goalX, goalZ)
+				: null;
+		pathfinder.advance(player.getX(), player.getY(), player.getZ(), liveWarp);
+		boolean safeToContinue = liveWarp != null;
 
 		Action action = warpPlan.tick(holdingWarp, safeToContinue);
 		switch (action) {
@@ -742,6 +805,7 @@ public final class ZealotController {
 			case RETURN_WEAPON_SLOT -> {
 				queuedSlot = weaponSlotIdx;
 				lastWarpBurstEndMs = now;
+				lastPathPlanMs = 0L; // Replan immediately from post-TP position
 				state = target != null ? State.ENGAGING : State.ROAMING;
 				resetStuckBaseline(player, now);
 			}

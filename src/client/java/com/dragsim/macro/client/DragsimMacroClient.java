@@ -22,12 +22,13 @@ import com.dragsim.macro.client.mining.MiningBotController;
 import com.dragsim.macro.client.mining.MiningBotHud;
 import com.dragsim.macro.client.render.AlertFlash;
 import com.dragsim.macro.client.render.ChinaHatLayer;
-import com.dragsim.macro.client.render.CornerEspOverlay;
 import com.dragsim.macro.client.render.DragonSpawnOverlay;
 import com.dragsim.macro.client.render.DragonSpawnTimer;
 import com.dragsim.macro.client.render.MiningSpotWaypointOverlay;
 import com.dragsim.macro.client.render.TargetBlockHighlight;
 import com.dragsim.macro.client.render.ToastOverlay;
+import com.dragsim.macro.client.render.ZealotEspOverlay;
+import com.dragsim.macro.client.render.ZealotPathOverlay;
 import com.dragsim.macro.client.route.RouteOverlay;
 import com.dragsim.macro.client.route.RouteWalkerCommand;
 import com.dragsim.macro.client.route.RouteWalkerController;
@@ -181,8 +182,10 @@ public class DragsimMacroClient implements ClientModInitializer {
 
 	private static void registerOverlays(ZealotController zealotBot,
 			RouteWalkerController routeWalker, MiningBotController miningBot) {
+		ZealotEspOverlay zealotEsp = new ZealotEspOverlay(zealotBot);
+		ZealotPathOverlay zealotPath = new ZealotPathOverlay(zealotBot);
 		HudElementRegistry.addLast(DragsimMacroMod.id("zealotdebug_esp_normal"),
-				StealthMode.hide(new CornerEspOverlay(zealotBot)));
+				StealthMode.hide(zealotEsp));
 		HudElementRegistry.addLast(DragsimMacroMod.id("zealot_hud"),
 				StealthMode.hide(new ZealotHud(zealotBot)));
 		// Drawn below chat so chat input and autocomplete are never obscured.
@@ -203,6 +206,8 @@ public class DragsimMacroClient implements ClientModInitializer {
 				return;
 			}
 			targetHighlight.render(ctx);
+			zealotPath.renderWorld(ctx);
+			zealotEsp.renderWorld(ctx);
 		});
 
 		// Dragon summon countdown and mining spot waypoints intentionally remain visible in recording mode.
