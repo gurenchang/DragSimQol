@@ -1,7 +1,7 @@
 package com.dragsim.macro.client.mixin;
 
-import com.dragsim.macro.client.MiningBotController;
-import com.dragsim.macro.client.MiningBotMouseLookGuard;
+import com.dragsim.macro.client.mining.MiningBotController;
+import com.dragsim.macro.client.mining.MiningBotMouseLookGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.player.LocalPlayer;

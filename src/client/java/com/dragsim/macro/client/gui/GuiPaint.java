@@ -6,9 +6,11 @@ import java.util.Map;
 import com.mojang.blaze3d.platform.NativeImage;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 /**
@@ -68,15 +70,8 @@ public final class GuiPaint {
 	 * translucent layers added up to, so existing call sites keep their look.
 	 */
 	static final float SOFT_PEAK = 0.73f;
-	private static int scaleOverride;
-
-	/** Test/preview hook; 0 = use the game window scale. */
-	public static void setScaleOverride(int scale) {
-		scaleOverride = scale;
-	}
 
 	public static int scale() {
-		if (scaleOverride > 0) return scaleOverride;
 		try {
 			return Math.max(1, Minecraft.getInstance().getWindow().getGuiScale());
 		} catch (Exception e) {
@@ -176,7 +171,7 @@ public final class GuiPaint {
 		int px = px(x, s), py = px(y, s), pw = px(x + w, s) - px, ph = px(y + h, s) - py;
 		int sp = Math.max(1, Math.round(spread * s));
 		softRectPx(g, px, py + sp / 4, pw, ph, Math.round(radius * s), sp,
-				withAlpha(0x000000, Math.round(alpha * SOFT_PEAK)));
+				withAlpha(GuiTheme.SHADOW_BLACK, Math.round(alpha * SOFT_PEAK)));
 		end(g);
 	}
 
@@ -274,18 +269,14 @@ public final class GuiPaint {
 	// ==================================================================== controls
 
 	/** Pill switch with a round knob. animT 0 = off, 1 = on. */
-	public static void toggle(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean on, float animT) {
-		toggle(g, x, y, w, h, animT, false);
-	}
-
 	public static void toggle(GuiGraphicsExtractor g, int x, int y, int w, int h, float animT, boolean hovered) {
 		int track = lerpColor(GuiTheme.TOGGLE_TRACK_OFF, GuiTheme.ACCENT, animT);
-		if (hovered) track = lerpColor(track, 0xFFFFFFFF, 0.08f);
+		if (hovered) track = lerpColor(track, GuiTheme.WHITE, 0.08f);
 		roundedRect(g, x, y, w, h, h / 2f, track);
 		float knob = h - 4;
 		float kx = x + 2 + (w - h) * ease(animT);
-		int knobColor = lerpColor(GuiTheme.TOGGLE_KNOB_OFF, 0xFFFFFFFF, animT);
-		circle(g, kx + knob / 2f, y + h / 2f + 0.35f, knob / 2f, 0x40000000);
+		int knobColor = lerpColor(GuiTheme.TOGGLE_KNOB_OFF, GuiTheme.WHITE, animT);
+		circle(g, kx + knob / 2f, y + h / 2f + 0.35f, knob / 2f, GuiTheme.THUMB_SHADOW);
 		circle(g, kx + knob / 2f, y + h / 2f, knob / 2f, knobColor);
 	}
 
@@ -298,11 +289,11 @@ public final class GuiPaint {
 		float kx = x + filled;
 		float r = active ? 5.5f : 4.5f;
 		if (active) circle(g, kx, y + 2, r + 3, withAlpha(GuiTheme.ACCENT, 0x40));
-		circle(g, kx, y + 2, r, 0xFFFFFFFF);
+		circle(g, kx, y + 2, r, GuiTheme.THUMB_RING);
 		circle(g, kx, y + 2, r - 2, GuiTheme.ACCENT);
 	}
 
-	public enum ButtonStyle { PRIMARY, SECONDARY, DANGER, GHOST }
+	public enum ButtonStyle { PRIMARY, SECONDARY, DANGER }
 
 	public static void button(GuiGraphicsExtractor g, int x, int y, int w, int h, ButtonStyle style,
 			boolean hovered) {
@@ -312,34 +303,47 @@ public final class GuiPaint {
 				roundedGradient(g, x, y, w, h, GuiTheme.CONTROL_RADIUS,
 						hovered ? lerpColor(GuiTheme.ACCENT, GuiTheme.ACCENT_BRIGHT, 0.4f) : GuiTheme.ACCENT,
 						lerpColor(GuiTheme.ACCENT, GuiTheme.ACCENT_DIM, hovered ? 0.55f : 0.7f));
-				roundedRect(g, x + 1, y + 0.5f, w - 2, 1, 0.5f, 0x30FFFFFF);
+				roundedRect(g, x + 1, y + 0.5f, w - 2, 1, 0.5f, GuiTheme.BTN_PRIMARY_HIGHLIGHT);
 			}
 			case SECONDARY -> roundedRectOutlined(g, x, y, w, h, GuiTheme.CONTROL_RADIUS,
-					hovered ? 0xFF262433 : 0xFF1C1B26, hovered ? GuiTheme.ACCENT_DIM : 0xFF34323F);
+					hovered ? GuiTheme.BTN_SECONDARY_HOVER : GuiTheme.BTN_SECONDARY_BG,
+					hovered ? GuiTheme.ACCENT_DIM : GuiTheme.BTN_SECONDARY_BORDER);
 			case DANGER -> roundedRectOutlined(g, x, y, w, h, GuiTheme.CONTROL_RADIUS,
-					hovered ? 0xFF3A1626 : GuiTheme.DANGER_TINT, hovered ? GuiTheme.DANGER : 0xFF5A2638);
-			case GHOST -> {
-				if (hovered) roundedRect(g, x, y, w, h, GuiTheme.CONTROL_RADIUS, GuiTheme.SURFACE_HOVER);
-			}
+					hovered ? GuiTheme.BTN_DANGER_HOVER : GuiTheme.BTN_DANGER_BG,
+					hovered ? GuiTheme.DANGER : GuiTheme.BTN_DANGER_BORDER);
 		}
 	}
 
-	// ==================================================================== legacy helpers
-
-	/** One-unit outline (kept for callers that frame focus). */
-	public static void border(GuiGraphicsExtractor g, int x, int y, int w, int h, int color) {
-		g.fill(x, y, x + w, y + 1, color);
-		g.fill(x, y + h - 1, x + w, y + h, color);
-		g.fill(x, y + 1, x + 1, y + h - 1, color);
-		g.fill(x + w - 1, y, x + w, y + h - 1, color);
+	/** Styled button with a fitted, centred label. */
+	public static void button(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
+			String text, ButtonStyle style, boolean hovered) {
+		button(g, x, y, w, h, style, hovered);
+		Component label = GuiWidgets.fitted(font, text, w - 10);
+		int color = buttonTextColor(style, hovered);
+		g.text(font, label, x + (w - font.width(label)) / 2, y + (h - UiFont.BODY_H) / 2, color, false);
 	}
 
-	public static void accentBar(GuiGraphicsExtractor g, int x, int y, int h) {
-		roundedRect(g, x, y, 3, h, 1.5f, GuiTheme.ACCENT);
+	/** Styled button with a centred icon and fitted label. */
+	public static void button(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
+			Icon icon, String text, ButtonStyle style, boolean hovered) {
+		button(g, x, y, w, h, style, hovered);
+		Component label = GuiWidgets.fitted(font, text, w - 24);
+		int lw = font.width(label) + 14;
+		int lx = x + (w - lw) / 2;
+		int textColor = buttonTextColor(style, hovered);
+		int iconColor = style == ButtonStyle.SECONDARY
+				? (hovered ? GuiTheme.ACCENT_BRIGHT : GuiTheme.TEXT_SECONDARY)
+				: textColor;
+		icon(g, icon, lx, y + (h - ICON_BASE) / 2f, ICON_BASE, iconColor);
+		g.text(font, label, lx + 14, y + (h - UiFont.BODY_H) / 2, textColor, false);
 	}
 
-	public static void accentLine(GuiGraphicsExtractor g, int x, int y, int w) {
-		g.fill(x, y, x + w, y + 1, GuiTheme.ACCENT);
+	public static int buttonTextColor(ButtonStyle style, boolean hovered) {
+		return switch (style) {
+			case PRIMARY -> GuiTheme.TEXT_ON_ACCENT;
+			case DANGER -> GuiTheme.DANGER;
+			case SECONDARY -> hovered ? GuiTheme.TEXT_PRIMARY : GuiTheme.TEXT_SECONDARY;
+		};
 	}
 
 	public static float ease(float t) {

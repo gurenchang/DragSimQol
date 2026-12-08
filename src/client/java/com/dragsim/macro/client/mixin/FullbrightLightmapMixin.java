@@ -1,7 +1,7 @@
 package com.dragsim.macro.client.mixin;
 
-import com.dragsim.macro.client.FullbrightLightmapPolicy;
-import com.dragsim.macro.client.StealthMode;
+import com.dragsim.macro.client.core.StealthMode;
+import com.dragsim.macro.client.render.FullbrightLightmapPolicy;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightmapRenderStateExtractor;
 import net.minecraft.client.renderer.state.LightmapRenderState;
@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Client-only fullbright for Minecraft 26.2's lightmap UBO path.
+ * Client-only fullbright for Minecraft 26.1.2's lightmap UBO path.
  *
  * Minecraft extracts LightmapRenderState once per dirty update and the
  * lightmap.fsh shader then consumes it.  Gamma alone cannot lift a zero-light
@@ -30,7 +30,7 @@ abstract class FullbrightLightmapMixin {
 	@Inject(method = "extract", at = @At("HEAD"))
 	private void dragsim$refreshOnToggle(LightmapRenderState state, float partialTick, CallbackInfo ci) {
 		boolean enabled = StealthMode.fullbright();
-		// tick() already marks the extractor dirty every tick in 26.2. This
+		// tick() already marks the extractor dirty every tick in 26.1.2. This
 		// transition check also covers a GUI toggle between ticks and OFF: the
 		// next extraction runs vanilla code and restores every normal field.
 		if (FullbrightLightmapPolicy.shouldRefresh(enabled, dragsim$fullbrightLastEnabled)) {

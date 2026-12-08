@@ -1,11 +1,10 @@
 package com.dragsim.macro.client.mixin;
 
-import com.dragsim.macro.client.BreakResetFix;
+import com.dragsim.macro.client.core.BreakResetFix;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
-import net.minecraft.world.inventory.InventoryMenu;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -24,9 +23,6 @@ abstract class BreakResetFixMixin {
 
 	@Inject(method = "handleContainerSetSlot", at = @At("TAIL"))
 	private void dragsim$onContainerSetSlot(ClientboundContainerSetSlotPacket packet, CallbackInfo ci) {
-		int slot = packet.getSlot();
-		if (packet.getContainerId() != 0
-				|| slot < InventoryMenu.USE_ROW_SLOT_START || slot >= InventoryMenu.USE_ROW_SLOT_END) return;
-		BreakResetFix.onServerSlotUpdate(Minecraft.getInstance(), slot - InventoryMenu.USE_ROW_SLOT_START);
+		BreakResetFix.onContainerSlotUpdate(Minecraft.getInstance(), packet.getContainerId(), packet.getSlot());
 	}
 }

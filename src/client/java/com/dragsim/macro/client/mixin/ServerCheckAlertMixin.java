@@ -1,6 +1,6 @@
 package com.dragsim.macro.client.mixin;
 
-import com.dragsim.macro.client.AlertMonitor;
+import com.dragsim.macro.client.alert.AlertMonitor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
@@ -9,9 +9,9 @@ import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
-import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -28,7 +28,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * packets (before/after state), velocity applied to the player, effects and damage on the player, server particles
  * and sounds, and staff check text in titles or container names.
  * The handlers first run on the network thread and bail out at ensureRunningOnSameThread, so
- * "before" captures inject after it, and TAIL injections only ever run on the main thread.
+ * "before" captures inject after it, and RETURN injections only ever run on the main thread.
+ * Every hook guards via {@link AlertMonitor}'s lightweight watch checks before allocating packet data
+ * (item copies, Vec3, DamageSource) and always clears captured {@code @Unique} state on exit.
  */
 @Mixin(ClientPacketListener.class)
 abstract class ServerCheckAlertMixin {
@@ -51,6 +53,9 @@ abstract class ServerCheckAlertMixin {
 	@Inject(method = {"handleMovePlayer", "handleRotatePlayer"},
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeServerMove(CallbackInfo ci) {
+		dragsim$posBefore = null;
+		AlertMonitor monitor = AlertMonitor.get();
+		if (monitor == null || !monitor.watchesServerMove()) return;
 		Player player = Minecraft.getInstance().player;
 		if (player == null) return;
 		dragsim$posBefore = player.position();
@@ -58,40 +63,44 @@ abstract class ServerCheckAlertMixin {
 		dragsim$pitchBefore = player.getXRot();
 	}
 
-	@Inject(method = "handleMovePlayer", at = @At("TAIL"))
+	@Inject(method = "handleMovePlayer", at = @At("RETURN"))
 	private void dragsim$afterTeleport(CallbackInfo ci) {
 		dragsim$reportMove("teleport");
 	}
 
-	@Inject(method = "handleRotatePlayer", at = @At("TAIL"))
+	@Inject(method = "handleRotatePlayer", at = @At("RETURN"))
 	private void dragsim$afterRotate(CallbackInfo ci) {
 		dragsim$reportMove("rotate");
 	}
 
 	@Unique
 	private void dragsim$reportMove(String source) {
+		Vec3 posBefore = dragsim$posBefore;
+		dragsim$posBefore = null;
+		if (posBefore == null) return;
 		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.player == null || dragsim$posBefore == null) return;
-		monitor.onServerMove(mc, source, dragsim$posBefore, mc.player.position(),
+		if (monitor == null || mc.player == null) return;
+		monitor.onServerMove(mc, source, posBefore, mc.player.position(),
 				dragsim$yawBefore, dragsim$pitchBefore, mc.player.getYRot(), mc.player.getXRot());
-		dragsim$posBefore = null;
 	}
 
 	// Knockback: velocity the server applies to us (staff knockback check, or a hit / explosion).
 	@Inject(method = "handleSetEntityMotion", at = @At("TAIL"))
 	private void dragsim$afterMotion(ClientboundSetEntityMotionPacket packet, CallbackInfo ci) {
-		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.player == null || packet.id() != mc.player.getId()) return;
+		if (monitor == null || !monitor.watchesKnockback()) return;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null || packet.id() != mc.player.getId()) return;
 		monitor.onServerKnockback(mc, "motion", packet.movement());
 	}
 
 	@Inject(method = "handleExplosion", at = @At("TAIL"))
 	private void dragsim$afterExplosion(ClientboundExplodePacket packet, CallbackInfo ci) {
-		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.player == null) return;
+		if (monitor == null || !monitor.watchesKnockback()) return;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null) return;
 		packet.playerKnockback().ifPresent(v -> monitor.onServerKnockback(mc, "explosion", v));
 	}
 
@@ -99,9 +108,10 @@ abstract class ServerCheckAlertMixin {
 	@Inject(method = "handleUpdateMobEffect",
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeMobEffect(ClientboundUpdateMobEffectPacket packet, CallbackInfo ci) {
-		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.player == null || packet.getEntityId() != mc.player.getId()) return;
+		if (monitor == null || !monitor.watchesEffect()) return;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null || packet.getEntityId() != mc.player.getId()) return;
 		monitor.onServerEffect(mc, packet.getEffect(), packet.getEffectAmplifier(), packet.getEffectDurationTicks(),
 				mc.player.hasEffect(packet.getEffect()));
 	}
@@ -109,9 +119,10 @@ abstract class ServerCheckAlertMixin {
 	@Inject(method = "handleDamageEvent",
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeDamage(ClientboundDamageEventPacket packet, CallbackInfo ci) {
-		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.player == null || mc.level == null || packet.entityId() != mc.player.getId()) return;
+		if (monitor == null || !monitor.watchesDamage()) return;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null || mc.level == null || packet.entityId() != mc.player.getId()) return;
 		monitor.onServerDamage(mc, packet.getSource(mc.level));
 	}
 
@@ -120,7 +131,7 @@ abstract class ServerCheckAlertMixin {
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeParticles(ClientboundLevelParticlesPacket packet, CallbackInfo ci) {
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null) return;
+		if (monitor == null || !monitor.watchesParticles()) return;
 		monitor.onServerParticles(Minecraft.getInstance(), packet.getParticle(), packet.getX(), packet.getY(),
 				packet.getZ(), packet.getCount());
 	}
@@ -130,7 +141,7 @@ abstract class ServerCheckAlertMixin {
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeSound(ClientboundSoundPacket packet, CallbackInfo ci) {
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null) return;
+		if (monitor == null || !monitor.watchesSound()) return;
 		monitor.onServerSound(Minecraft.getInstance(), packet.getSound().value(), packet.getSource(),
 				new Vec3(packet.getX(), packet.getY(), packet.getZ()), null);
 	}
@@ -138,9 +149,10 @@ abstract class ServerCheckAlertMixin {
 	@Inject(method = "handleSoundEntityEvent",
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeSoundEntity(ClientboundSoundEntityPacket packet, CallbackInfo ci) {
-		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.level == null) return;
+		if (monitor == null || !monitor.watchesSound()) return;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.level == null) return;
 		Entity entity = mc.level.getEntity(packet.getId());
 		if (entity == null) return;
 		monitor.onServerSound(mc, packet.getSound().value(), packet.getSource(), entity.position(), entity);
@@ -150,13 +162,15 @@ abstract class ServerCheckAlertMixin {
 	@Inject(method = "setTitleText", at = @At("TAIL"))
 	private void dragsim$afterTitle(ClientboundSetTitleTextPacket packet, CallbackInfo ci) {
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor != null) monitor.onStaffCheckText(Minecraft.getInstance(), "title", packet.text().getString());
+		if (monitor == null || !monitor.watchesStaffCheck()) return;
+		monitor.onStaffCheckText(Minecraft.getInstance(), "title", packet.text().getString());
 	}
 
 	@Inject(method = "setSubtitleText", at = @At("TAIL"))
 	private void dragsim$afterSubtitle(ClientboundSetSubtitleTextPacket packet, CallbackInfo ci) {
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor != null) monitor.onStaffCheckText(Minecraft.getInstance(), "subtitle", packet.text().getString());
+		if (monitor == null || !monitor.watchesStaffCheck()) return;
+		monitor.onStaffCheckText(Minecraft.getInstance(), "subtitle", packet.text().getString());
 	}
 
 	// Server-opened container (the staff check terminal). Opening it stops the macros, so check before.
@@ -164,40 +178,53 @@ abstract class ServerCheckAlertMixin {
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeOpenScreen(ClientboundOpenScreenPacket packet, CallbackInfo ci) {
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor != null) monitor.onServerOpenScreen(Minecraft.getInstance(), packet.getTitle().getString());
+		if (monitor == null || !monitor.watchesStaffCheck()) return;
+		monitor.onServerOpenScreen(Minecraft.getInstance(), packet.getTitle().getString());
 	}
 
 	// Held item replaced or removed by an inventory update from the server.
 	@Inject(method = {"handleContainerSetSlot", "handleSetPlayerInventory", "handleContainerContent"},
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeInventoryUpdate(CallbackInfo ci) {
+		dragsim$heldBefore = null;
+		AlertMonitor monitor = AlertMonitor.get();
+		if (monitor == null || !monitor.watchesHeldItem()) return;
 		Player player = Minecraft.getInstance().player;
-		dragsim$heldBefore = player == null ? null : player.getMainHandItem().copy();
+		if (player == null) return;
+		dragsim$heldBefore = player.getMainHandItem().copy();
 	}
 
 	@Inject(method = {"handleContainerSetSlot", "handleSetPlayerInventory", "handleContainerContent"},
-			at = @At("TAIL"))
+			at = @At("RETURN"))
 	private void dragsim$afterInventoryUpdate(CallbackInfo ci) {
+		ItemStack heldBefore = dragsim$heldBefore;
+		dragsim$heldBefore = null;
+		if (heldBefore == null) return;
 		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.player == null || dragsim$heldBefore == null) return;
-		monitor.onServerHeldItem(mc, dragsim$heldBefore, mc.player.getMainHandItem());
-		dragsim$heldBefore = null;
+		if (monitor == null || mc.player == null) return;
+		monitor.onServerHeldItem(mc, heldBefore, mc.player.getMainHandItem());
 	}
 
 	@Inject(method = "handleSetHeldSlot",
 			at = @At(value = "INVOKE", target = ENSURE_SAME_THREAD, shift = At.Shift.AFTER))
 	private void dragsim$beforeHeldSlot(CallbackInfo ci) {
+		dragsim$slotBefore = -1;
+		AlertMonitor monitor = AlertMonitor.get();
+		if (monitor == null || !monitor.watchesHeldSlot()) return;
 		Player player = Minecraft.getInstance().player;
-		dragsim$slotBefore = player == null ? -1 : player.getInventory().getSelectedSlot();
+		if (player == null) return;
+		dragsim$slotBefore = player.getInventory().getSelectedSlot();
 	}
 
-	@Inject(method = "handleSetHeldSlot", at = @At("TAIL"))
+	@Inject(method = "handleSetHeldSlot", at = @At("RETURN"))
 	private void dragsim$afterHeldSlot(CallbackInfo ci) {
+		int slotBefore = dragsim$slotBefore;
+		dragsim$slotBefore = -1;
+		if (slotBefore < 0) return;
 		Minecraft mc = Minecraft.getInstance();
 		AlertMonitor monitor = AlertMonitor.get();
-		if (monitor == null || mc.player == null || dragsim$slotBefore < 0) return;
-		monitor.onServerHeldSlot(mc, dragsim$slotBefore, mc.player.getInventory().getSelectedSlot());
-		dragsim$slotBefore = -1;
+		if (monitor == null || mc.player == null) return;
+		monitor.onServerHeldSlot(mc, slotBefore, mc.player.getInventory().getSelectedSlot());
 	}
 }

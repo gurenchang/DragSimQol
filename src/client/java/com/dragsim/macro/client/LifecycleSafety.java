@@ -1,71 +1,57 @@
 package com.dragsim.macro.client;
 
+import com.dragsim.macro.client.combat.AutoClicker;
+import com.dragsim.macro.client.combat.BonemerangThrow;
+import com.dragsim.macro.client.combat.ZealotController;
+import com.dragsim.macro.client.core.MacroConfig;
+import com.dragsim.macro.client.core.MacroLogger;
+import com.dragsim.macro.client.core.ServerTickClock;
+import com.dragsim.macro.client.core.StopInertia;
 import com.dragsim.macro.client.gui.DragsimMacroScreen;
-
+import com.dragsim.macro.client.mining.MiningBotController;
+import com.dragsim.macro.client.mining.RefuelTrace;
+import com.dragsim.macro.client.render.DragonSpawnTimer;
+import com.dragsim.macro.client.route.RouteWalkerController;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.Minecraft;
 
 /**
- * Phase 7.0: Server disconnect / join lifecycle safety。
- *
- * Disconnect時: resetSession(runtime reset, config維持, MOD-owned input解放)。
- * Join時: 古いsessionの復元なし(clean initial runtime state)。
- * これによりdisconnect直後のstale level/player/entityアクセスを排除する。
+ * Server disconnect / join lifecycle safety.
+ * Stops every active automation, releases MOD-owned inputs, and resets world-bound clocks/timers.
  */
 public final class LifecycleSafety {
 	private LifecycleSafety() {
 	}
 
-	public static void register(MacroController controller, RotationController rotationController,
-			AttackGate attackGate, CombatController combatController, ApproachPlanner approachPlanner,
-			AimSolver aimSolver, ScytheHoldUse scytheHoldUse, RouteWalkerController routeWalker,
+	public static void register(ZealotController zealotBot, AutoClicker autoClicker,
+			BonemerangThrow bonemerangThrow, RouteWalkerController routeWalker,
 			MiningBotController miningBot) {
-		ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
-			scytheHoldUse.release("WORLD_LOST");
-			if (routeWalker != null) {
-				routeWalker.stop(mc, "WORLD_LOST");
-			}
-			if (miningBot != null) miningBot.stop(mc, "WORLD_LOST");
-			resetRuntime(controller, rotationController, attackGate, combatController,
-					approachPlanner, aimSolver, mc, "DISCONNECT");
-		});
+		ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) ->
+				onConnectionTransition(mc, "DISCONNECT", zealotBot, autoClicker,
+						bonemerangThrow, routeWalker, miningBot));
 
-		ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) -> {
-			scytheHoldUse.release("WORLD_LOST");
-			if (routeWalker != null) {
-				routeWalker.stop(mc, "WORLD_LOST");
-			}
-			if (miningBot != null) miningBot.stop(mc, "WORLD_LOST");
-			resetRuntime(controller, rotationController, attackGate, combatController,
-					approachPlanner, aimSolver, mc, "JOIN");
-		});
+		ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) ->
+				onConnectionTransition(mc, "JOIN", zealotBot, autoClicker,
+						bonemerangThrow, routeWalker, miningBot));
 	}
 
-	private static void resetRuntime(MacroController controller, RotationController rotationController,
-			AttackGate attackGate, CombatController combatController, ApproachPlanner approachPlanner,
-			AimSolver aimSolver, Minecraft mc, String reason) {
+	private static void onConnectionTransition(Minecraft mc, String reason,
+			ZealotController zealotBot, AutoClicker autoClicker,
+			BonemerangThrow bonemerangThrow, RouteWalkerController routeWalker,
+			MiningBotController miningBot) {
 		MacroLogger.get().log("LIFECYCLE " + reason);
+
+		autoClicker.reset();
+		bonemerangThrow.cancel();
+		if (zealotBot != null) zealotBot.stop(mc, "WORLD_LOST");
+		if (routeWalker != null) routeWalker.stop(mc, "WORLD_LOST");
+		if (miningBot != null) miningBot.stop(mc, "WORLD_LOST");
+
 		StopInertia.reset();
+		ServerTickClock.get().reset();
 		DragonSpawnTimer.get().reset();
+		RefuelTrace.reset();
 
-		// input cleanup(ownership付きのみ)
-		combatController.stopAndReleaseAll(mc);
-		approachPlanner.stopAndReleaseAll(mc);
-		RouteWalkerController routeWalker = RouteWalkerController.get();
-		if (routeWalker != null && routeWalker.isActive()) {
-			routeWalker.stop(mc, "WORLD_LOST");
-		}
-
-		// world依存stateのreset
-		controller.resetSession(reason);
-		aimSolver.resetSessionState();
-		rotationController.resetSessionState();
-		attackGate.resetSessionState();
-		combatController.resetSessionState();
-		approachPlanner.resetSessionState();
-		MotionMetrics.get().resetSessionState();
-
-		// GUI開放(disconnect画面にGUI objectを残さない)
 		if (mc.screen instanceof DragsimMacroScreen) {
 			MacroConfig.save();
 			mc.setScreen(null);

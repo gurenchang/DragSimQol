@@ -4,12 +4,11 @@ package com.dragsim.macro.client.gui;
 public final class GuiLayout {
 	public record Metrics(int windowX, int windowY, int windowW, int windowH,
 			int sidebarW, int navRowH, int contentX, int contentY, int contentW, int contentH) {
-		public int headerH() { return GuiTheme.HEADER_HEIGHT; }
 		public int navTop() { return windowY + GuiTheme.HEADER_HEIGHT + 8; }
 	}
 
-	/** Pages 0..MACRO_PAGES-1 are listed under "MACROS", the rest under "SETTINGS". */
-	public static final int MACRO_PAGES = 3;
+	/** Pages 0..MACRO_PAGES-1 are listed under "Macros", the rest under "Settings". */
+	public static final int MACRO_PAGES = GuiPage.macroPageCount();
 	public static final int GROUP_LABEL_H = 16;
 	public static final int GROUP_GAP = 8;
 
@@ -24,12 +23,12 @@ public final class GuiLayout {
 		windowH = Math.min(windowH, screenH);
 		int windowX = Math.max(0, (screenW - windowW) / 2);
 		int windowY = Math.max(0, (screenH - windowH) / 2);
-		// 106 fits the longest page name ("Route Walker") next to its icon.
-		int sidebarW = Math.max(windowW < 360 ? 96 : 106, Math.min(GuiTheme.SIDEBAR_WIDTH, Math.round(windowW * 0.22f)));
+		int minSidebar = windowW < 360 ? GuiTheme.SIDEBAR_WIDTH_COMPACT : GuiTheme.SIDEBAR_WIDTH_MIN;
+		int sidebarW = Math.max(minSidebar, Math.min(GuiTheme.SIDEBAR_WIDTH, Math.round(windowW * 0.22f)));
 		int navRowH = windowH < 260 ? 22 : 26;
-		int contentX = windowX + sidebarW + 12;
+		int contentX = windowX + sidebarW + GuiTheme.PADDING;
 		int contentY = windowY + GuiTheme.HEADER_HEIGHT + 2;
-		int contentW = Math.max(1, windowW - sidebarW - 12 - 12);
+		int contentW = Math.max(1, windowW - sidebarW - GuiTheme.PADDING * 2);
 		int contentH = Math.max(1, windowH - GuiTheme.HEADER_HEIGHT - 2 - 6);
 		return new Metrics(windowX, windowY, windowW, windowH, sidebarW, navRowH,
 				contentX, contentY, contentW, contentH);
@@ -54,6 +53,10 @@ public final class GuiLayout {
 
 	public static int clampScroll(int scroll, int contentHeight, int viewportHeight) {
 		return Math.max(0, Math.min(Math.max(0, contentHeight - viewportHeight), scroll));
+	}
+
+	public static boolean inside(double mx, double my, int x, int y, int w, int h) {
+		return mx >= x && mx <= x + w && my >= y && my <= y + h;
 	}
 
 	public static boolean hitClipped(double mouseX, double mouseY, int rowX, int rowY,

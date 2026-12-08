@@ -1,7 +1,7 @@
 package com.dragsim.macro.client.mixin;
 
-import com.dragsim.macro.client.MacroClock;
-import com.dragsim.macro.client.ServerTickClock;
+import com.dragsim.macro.client.core.MacroClock;
+import com.dragsim.macro.client.core.ServerTickClock;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;

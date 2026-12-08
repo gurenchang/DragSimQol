@@ -1,8 +1,8 @@
 package com.dragsim.macro.client.mixin;
 
-import com.dragsim.macro.client.AlertMonitor;
-import com.dragsim.macro.client.DragonSpawnTimer;
-import com.dragsim.macro.client.MiningBotController;
+import com.dragsim.macro.client.alert.AlertMonitor;
+import com.dragsim.macro.client.mining.MiningBotController;
+import com.dragsim.macro.client.render.DragonSpawnTimer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;

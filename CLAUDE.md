@@ -77,9 +77,18 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
 
 - `src/main/java/.../DragsimMacroMod.java` — common entrypoint only. Everything else is client code.
 - `src/client/java/com/dragsim/macro/client/`
-  - `DragsimMacroClient` — wiring: keybinds, commands, tick/render event registration, HUD elements.
-  - Mining Bot (`/miningbot`, alias `/obsidian`): `MiningBotController` (state machine), `MiningBotRotation`
-    (planned minimum-jerk turns), `MiningBotSettings`, `MiningBotInputSession`, `MiningBotTarget`,
+  - Root wiring: `DragsimMacroClient` (commands, tick/render/message events, HUD/world overlays), `ClientKeybinds`, `LifecycleSafety` (resets on disconnect/join).
+  - `core/` — Shared foundations: `AutomationCoordinator` (mutually exclusive ownership — `tryAcquire`/`release`),
+    `MacroConfig` (`config/dragsimmacro.json`), `AtomicJsonFile` (shared atomic `.tmp` + move JSON I/O),
+    `MacroLogger` (`logs/zealotmacro.log`), `MacroClock` (monotonic ms clock), `ServerTickClock` (server TPS / tick clock),
+    `PhysicalInput` (GLFW physical key/mouse polling), `ScytheHoldInputPolicy` + `HeldKeySlot` (shared held-key ownership),
+    `RotationMath` (pure-Java angle/wrap SSOT), `MiningRotationController`, `MiningCameraSmoothing`, `MiningToolCheck`,
+    `StopInertia` (manual-stop view coast), `StopReasons`, `BreakResetFix`, `ChatFormat` (chat colours + `stripLegacy`),
+    `CommandFeedback`, `MacroNotifications`, `MacroToasts`, `StealthMode` (`MacroConfig.stealthMode`), `ItemResolver`.
+  - `mining/` — Mining Bot (`/miningbot`, alias `/obsidian`): `MiningBotController` (state machine), `MiningBotScanner`
+    (block scan, VoxelShape aim points, raycast/reach/occlusion, drift/landing geometry), `MiningBotRotation`
+    (planned minimum-jerk turns), `MiningBotSettings` (`dragsimmacro-miningbot.json`, migrates `dragsimmacro-obsidian.json`),
+    `MiningBotInputSession`, `MiningBotTarget`, `MiningBotCommand`,
     human-aim layers: `MiningBotAimDrift` (in-block drift), `MiningBotHandTremor` (shake added on output only),
     `MiningBotMouseSteps` (view changes rounded to whole mouse counts at the player's sensitivity),
     `MiningBotLandingPoint` (near-side random landing point), `MiningBotTargetOrder` (sweep-direction habits),
@@ -95,47 +104,44 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
     user turns that off; if it is on, the sequence falls back to one press per refuel, 1 s apart.
     `DrillAbilityCooldown` / `DrillFuel` (read from the held drill's lore — the ability cooldown there already
     includes the player's reductions and changes with their gear, so don't hard-code it),
-    `MiningBotHud` + `MiningBotStats` (HUD panel), `BreakTickMeter` (per-block break time).
+    `MiningBotHud` + `MiningBotStats` + `MiningBotLoot` (HUD panel), `BreakTickMeter` (per-block break time), `OwnMiningTrace`.
     Attempts (and so the mining timeout) start only when vanilla sends START; vanilla's `continueDestroyBlock` keeps
     "continuing" an aborted break on the same block without one, so `allowVanillaAttack` clears that stale state.
-  - Route Walker (`/mining`): `RouteWalkerController`, `RouteStore` / `RouteFile` / `RouteNode`, `RouteFollower`,
-    `RouteOverlay`, `RouteWalkerSettings`.
-  - Combat (Zealot, `/zealot*`): `MacroController`, `TargetSelector`, `RotationController`, `CombatController`,
-    `ApproachPlanner` (+ `LocalPathPlanner`/`Path*` A*), `AttackGate`, Frozen Scythe hold-use (`ScytheHold*`).
-  - Auto Clicker (GUI toggle on the Combat page): `AutoClicker` queues attack clicks on the vanilla KeyMapping while
+  - `route/` — Route Walker (`/mining`, `/routewalker`): `RouteWalkerController`, `RouteSafety`, `RouteStore` /
+    `RouteFile` (`dragsimmacro-mining.json`) / `RouteNode`, `RouteFollower`, `RouteOverlay`, `RouteWalkerSettings`
+    (`dragsimmacro-mining-settings.json`), `RouteWalkerInputSession`, `RouteWalkerToolPolicy`, `RouteWalkerCommand`.
+  - `combat/` — Zealot Bot (`/zealot`), Auto Clicker & Bonemerang:
+    `ZealotController` (state machine `IDLE`/`ROAMING`/`ENGAGING`/`WARPING`/`RECOVERING`, queues vanilla `keyUse` clicks
+    on `START_CLIENT_TICK`), `ZealotSettings` (`dragsimmacro-zealot.json`, replay-calibrated defaults),
+    `ZealotType` (`NORMAL`, `BRUISER`, `SPECIAL`), `ZealotTarget` (world scan + Y-band + collider LOS),
+    `ZealotTargetSelector` (cluster-aware bounce scoring + stickiness + ignore memory), `WeaponLoreParser`
+    (auto-reads `Cooldown: Xs` / `Mana Cost` from item lore + live action-bar mana), `ZealotRoamer` (Dragon's Nest
+    8-sector ring + Bruiser Hideout ring), `ZealotSteering` (whisker obstacle avoidance, 1-block auto-jump,
+    run-and-gun WASD projection, AOTE warp safety raycast), `ZealotAim` (smooth S-curve aim + `MiningBotMouseSteps` +
+    `MiningCameraSmoothing.Owner.ZEALOT`), `ZealotInputSession` (6-key `HeldKeySlot`), `ZealotStats` + `ZealotHud`,
+    `ZealotCommand` (`/zealot`), `ItemInspectCommand`.
+    Auto Clicker (GUI toggle on the Zealot Bot page): `AutoClicker` queues attack clicks on the vanilla KeyMapping while
     the button is physically held; `AutoClickerSchedule` = random min–max CPS timing.
-  - Bonemerang Throw (key only, settings on the Combat page): `BonemerangThrow` throws every hotbar Bonemerang left
+    Bonemerang Throw (key only, settings on the Zealot Bot page): `BonemerangThrow` throws every hotbar Bonemerang left
     to right — per tick it selects the slot and queues a use click on the vanilla KeyMapping — then selects the
     return slot; `BonemerangVolley` = the tick plan. The server's behaviour is in `BonemerangThrow`'s class comment.
-  - Shared: `AutomationCoordinator` (only one automation owns input at a time — `tryAcquire`/`release`),
-    `LifecycleSafety` (resets on disconnect/join), `ServerTickClock` (server TPS / tick clock from packets),
-    `MacroClock` (monotonic ms clock for client-side timers), `StopInertia` (view coasts to a halt on a manual
-    Mining Bot / Route Walker stop), `BreakResetFix` (a server update of the held drill doesn't restart the break).
-  - Visuals: `TargetBlockHighlight` (in-world, `LevelRenderEvents.BEFORE_GIZMOS`), `CornerEspOverlay`, `EspOverlay`,
-    `DebugHud`, fullbright (`FullbrightLightmapPolicy` + mixin), hit/break particle hiding (`BlockParticlesMixin`).
-  - Alerts/feedback: `AlertMonitor` (players, mentions, staff check text/GUI, instance chat (`Instance >`, staff
-    only; while a macro runs), server TP/rotate/slot/item/knockback,
-    entities spawned / items dropped nearby, block swaps, server particles / sounds next to you, Mining Bot stalls (no block mined),
-    harmful effects, damage, world change, Mining Bot / Route Walker stopping by itself; `OwnMiningTrace` keeps your
-    own breaks, area breaks and their regens out of the block-swap alert), `PlayerAlertPolicy`,
-    `DesktopNotifier` (Windows toasts via PowerShell; sticky alerts — the macro stopped or can't mine — are reminder
-    toasts that stay until dismissed), `AlertFlash` (red screen-edge pulse), `MacroToasts` → `ToastOverlay`,
-    `ChatFormat` (chat colours), `MacroNotifications`. `/spawnlog` (`SpawnLogCommand`) prints nearby entity spawns.
-    Alert thresholds come from replays / logs of normal play (comments say which); measure again before changing them.
-  - Dragon summon: `DragonSpawnTimer` (8th Summoning Eye → dragon in 170 server ticks, spawn point from the frame
-    ring; spec measured from replays in `docs/DRAGON_SPAWN_TIMER.ja.md`) → `DragonSpawnOverlay` (countdown HUD,
-    marker on the exact spawn point, drawn with depth-test-off render types since the point sits inside the altar's
-    structure until the dragon spawns — reuse those for anything that must show through blocks).
-  - `MiningSpotWaypointOverlay`: fixed waypoints on the best Amethyst Block / Crying Obsidian spots (found from
-    replay chunk data), fade out as you arrive; GUI toggles Amethyst Waypoint / Crying Obsidian Waypoint.
-  - Recording mode: `StealthMode` (`MacroConfig.stealthMode`) — the mod draws nothing on screen
-    (except the Dragon Spawn Timer and the mining spot waypoints, which have their own toggles — the user's choice).
-  - Config (JSON in `config/`): `MacroConfig` → `dragsimmacro.json`; `MiningBotSettings` → `dragsimmacro-miningbot.json`
-    (migrates old `dragsimmacro-obsidian.json`); `RouteWalkerSettings` → `dragsimmacro-mining-settings.json`;
-    routes → `dragsimmacro-mining.json`. Debug log: `MacroLogger` → `logs/zealotmacro.log`.
+  - `alert/` — Alerts/feedback: `AlertMonitor` + `AlertCooldowns` + `EntitySpawnBuffer` (players, mentions, staff check
+    text/GUI, instance chat (`Instance >`, staff only; while a macro runs), server TP/rotate/slot/item/knockback,
+    entities spawned / items dropped nearby, block swaps, server particles / sounds next to you, Mining Bot stalls,
+    harmful effects, damage, world change, Mining Bot / Route Walker stopping by itself), `PlayerAlertPolicy`,
+    `DesktopNotifier` (Windows toasts via PowerShell with bounded queue; sticky alerts stay until dismissed),
+    `/spawnlog` (`SpawnLogCommand`). Alert thresholds come from replays / logs of normal play (comments say which);
+    measure again before changing them.
+  - `render/` — Visuals & Overlays: `ScreenProjection` (shared world-to-screen projection), `WorldRender` (shared 3D
+    box/edge/see-through `RenderType` & waypoint label helpers), `TargetBlockHighlight` (in-world, `BEFORE_GIZMOS`),
+    `CornerEspOverlay` (wired to `ZealotController` with `TARGET ×N` cluster badges), `ToastOverlay`, `AlertFlash`
+    (red screen-edge pulse), `DragonSpawnTimer` → `DragonSpawnOverlay` (8th Summoning Eye → dragon in 170 server ticks,
+    spec in `docs/DRAGON_SPAWN_TIMER.ja.md`), `MiningSpotWaypointOverlay` (Amethyst Block / Crying Obsidian spots),
+    `Cosmetics`, `ChinaHatLayer`, `FullbrightLightmapPolicy`.
   - `mixin/` — listed in `src/main/resources/dragsimmacro.client.mixins.json`.
-  - `gui/` — settings screen (see below).
-- `src/test/java` — pure-logic tests; the test classpath includes the client source set.
+  - `gui/` — 5-page settings screen (`DragsimMacroScreen`, `GuiPage`, `GuiPageContext`, `MacroPages`, `SettingsPages`,
+    `GuiWidgets`, `GuiPaint`, `GuiTheme`, `GuiContent`, `GuiLayout`, `RouteEditorSetting`, `UiFont`).
+- `src/test/java` — pure-logic tests mirrored by subpackage (`core/`, `mining/`, `route/`, `combat/`, `alert/`, `render/`, `gui/`); the test classpath includes the client source set.
 - `docs/*.ja.md` — design notes and specs (Japanese). `tools/gen_gui_icons.py` regenerates GUI icon PNGs,
   `tools/gen_capes.py` the cape textures, `tools/mcrc_report.py` analyses replays (see above).
 
@@ -150,10 +156,10 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
 - Colours and sizes only from `GuiTheme`. Rounded shapes/icons/buttons via `GuiPaint` (draws in physical pixels).
 - Accent tokens (`ACCENT*`, `SIDEBAR_SELECTED`, `ESP_*`) change at runtime with the Theme Color setting
   (`GuiTheme.apply`): read them at draw time, never copy them into `static final` fields.
-- Pages are built in `DragsimMacroScreen.build*()` from `GuiWidgets` rows; `GuiContent` groups rows into cards
-  (a `SectionHeader` starts a card). Widgets bind to settings via getter/setter lambdas.
+- Pages are built in `MacroPages` / `SettingsPages` (dispatched by `GuiPage` in `DragsimMacroScreen`) from `GuiWidgets` rows; `GuiContent` groups rows into cards
+  (a `SectionHeader` starts a card). Widgets bind to settings via `GuiPageContext` getter/setter helpers.
 - Text uses `UiFont.text/small/title` (Oxanium; one font variant per GUI scale 1–4). Create these components at draw
-  time — don't cache them in static fields, or text breaks after a GUI-scale change.
+  time (or key any cache by `GuiPaint.scale()`) — never cache them blindly across GUI-scale changes.
 
 ## Working notes
 
@@ -164,7 +170,7 @@ on-disk names (config files, commands, keybind IDs, log event names) were kept f
 - Tests write `MacroLogger` output to `logs/` in the repo root (git-ignored).
 - Keep tests lean: test behaviour, not constants or message strings copied back from the source, and not
   vanilla Minecraft itself. When cases only differ in input → expected output, use one table-driven test (see
-  `ScytheFireGateTest.eachBlockingConditionWaitsWithItsReason`). Extend an existing test before adding a near-duplicate.
+  `ZealotBotLogicTest.zealotTypeParserMatchesOnlyZealots`). Extend an existing test before adding a near-duplicate.
 
 ## Git
 

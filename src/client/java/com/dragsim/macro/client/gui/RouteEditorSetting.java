@@ -1,10 +1,10 @@
 package com.dragsim.macro.client.gui;
 
+import com.dragsim.macro.client.route.RouteNode;
+import com.dragsim.macro.client.route.RouteStore;
+import com.dragsim.macro.client.route.RouteWalkerController;
 import java.util.List;
 import java.util.Locale;
-
-import com.dragsim.macro.client.RouteWalkerController;
-import com.dragsim.macro.client.RouteNode;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -18,6 +18,8 @@ import org.lwjgl.glfw.GLFW;
 
 /** Stateful interaction shell for route editing; route data remains controller-owned. */
 public final class RouteEditorSetting implements GuiWidgets.Setting {
+	private enum StatusTone { NONE, SUCCESS, ERROR }
+
 	private static final int LIST_ROWS = 5;
 	private static final int LIST_ROW_H = 18;
 	private static final int LIST_H = LIST_ROWS * LIST_ROW_H + 4;
@@ -48,6 +50,7 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 	private int fieldBoxY = Integer.MIN_VALUE, fieldBoxW;
 	private double mouseX, mouseY;
 	private String message = "Select a node to remove it";
+	private StatusTone statusTone = StatusTone.NONE;
 
 	public RouteEditorSetting(RouteWalkerController controller, Runnable clearAction) {
 		this.controller = controller;
@@ -56,6 +59,17 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 
 	@Override public int height() { return HEIGHT; }
 	@Override public void hover(double mx, double my) { mouseX = mx; mouseY = my; }
+
+	private void setStatus(String text, StatusTone tone) {
+		message = text;
+		statusTone = tone;
+	}
+
+	void onRouteCleared(String error) {
+		refresh();
+		if (error != null) setStatus("Clear failed: " + error, StatusTone.ERROR);
+		else setStatus("Route cleared", StatusTone.SUCCESS);
+	}
 
 	private void refresh() {
 		RouteWalkerController.RouteView view = controller.routeView();
@@ -81,17 +95,16 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 
 		// caption + node count
 		g.text(font, UiFont.small("NODES"), x, y + 7, GuiTheme.TEXT_SECONDARY, false);
-		Component count = UiFont.small(nodes.size() + " / 512");
+		Component count = UiFont.small(nodes.size() + " / " + RouteStore.MAX_NODES);
 		int chipW = font.width(count) + 12;
-		GuiPaint.roundedRect(g, x + w - chipW, y + 3, chipW, 14, 7, GuiTheme.ACCENT_TINT);
+		GuiPaint.roundedRect(g, x + w - chipW, y + 3, chipW, 14, GuiTheme.CARD_RADIUS, GuiTheme.ACCENT_TINT);
 		g.text(font, count, x + w - chipW + 6, y + 7, GuiTheme.ACCENT_BRIGHT, false);
 
 		// node list
 		int listTop = y + LIST_TOP;
 		GuiPaint.roundedRectOutlined(g, x, listTop, w, LIST_H, GuiTheme.CONTROL_RADIUS, GuiTheme.INPUT, GuiTheme.BORDER);
 		if (nodes.isEmpty()) {
-			Component empty = UiFont.small("No nodes yet — add your current position");
-			Component fitted = GuiWidgets.fittedSmall(font, empty.getString(), w - 16);
+			Component fitted = GuiWidgets.fittedSmall(font, "No nodes yet — add your current position", w - 16);
 			g.text(font, fitted, x + (w - font.width(fitted)) / 2, listTop + (LIST_H - UiFont.SMALL_H) / 2,
 					GuiTheme.TEXT_DISABLED, false);
 		}
@@ -100,9 +113,9 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 			if (index >= nodes.size()) break;
 			int ry = listTop + 2 + row * LIST_ROW_H;
 			boolean sel = index == selected;
-			boolean hot = inside(mouseX, mouseY, x + 2, ry, w - 4, LIST_ROW_H - 1);
-			if (sel) GuiPaint.roundedRect(g, x + 2, ry, w - 4, LIST_ROW_H, 4, GuiTheme.SIDEBAR_SELECTED);
-			else if (hot) GuiPaint.roundedRect(g, x + 2, ry, w - 4, LIST_ROW_H, 4, GuiTheme.SURFACE_HOVER);
+			boolean hot = GuiLayout.inside(mouseX, mouseY, x + 2, ry, w - 4, LIST_ROW_H - 1);
+			if (sel) GuiPaint.roundedRect(g, x + 2, ry, w - 4, LIST_ROW_H, GuiTheme.CHIP_RADIUS, GuiTheme.SIDEBAR_SELECTED);
+			else if (hot) GuiPaint.roundedRect(g, x + 2, ry, w - 4, LIST_ROW_H, GuiTheme.CHIP_RADIUS, GuiTheme.SURFACE_HOVER);
 			if (sel) GuiPaint.roundedRect(g, x + 4, ry + 5, 2, LIST_ROW_H - 10, 1, GuiTheme.ACCENT);
 			RouteNode n = nodes.get(index);
 			int ty = ry + (LIST_ROW_H - UiFont.BODY_H) / 2;
@@ -134,7 +147,7 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 			int fx = x + i * (fw + GAP);
 			fieldBoxX[i] = fx;
 			boolean focused = i == focusedField;
-			boolean hot = inside(mouseX, mouseY, fx, fieldBoxY, fw, FIELD_H);
+			boolean hot = GuiLayout.inside(mouseX, mouseY, fx, fieldBoxY, fw, FIELD_H);
 			GuiPaint.roundedRectOutlined(g, fx, fieldBoxY, fw, FIELD_H, GuiTheme.CONTROL_RADIUS, GuiTheme.INPUT,
 					focused ? GuiTheme.ACCENT : hot ? GuiTheme.ACCENT_DIM : GuiTheme.BORDER);
 			Component axis = UiFont.small(AXES[i]);
@@ -149,10 +162,11 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 		button(g, font, x, y + ADD_COORDS_Y, w, "Add Coordinates", GuiPaint.ButtonStyle.SECONDARY);
 
 		// status line
-		boolean ok = message.startsWith("Added") || message.startsWith("Removed") || message.startsWith("Route cleared");
-		boolean failed = message.contains("failed") || message.startsWith("enter") || message.startsWith("coordinates")
-				|| message.startsWith("No active") || message.startsWith("Select a node first");
-		int color = ok ? GuiTheme.SUCCESS : failed ? GuiTheme.WARNING : GuiTheme.TEXT_SECONDARY;
+		int color = switch (statusTone) {
+			case SUCCESS -> GuiTheme.SUCCESS;
+			case ERROR -> GuiTheme.WARNING;
+			case NONE -> GuiTheme.TEXT_SECONDARY;
+		};
 		int my = y + MESSAGE_Y;
 		GuiPaint.circle(g, x + 3, my + 3.5f, 2, color);
 		g.text(font, GuiWidgets.fittedSmall(font, message, w - 12), x + 10, my, color, false);
@@ -175,22 +189,15 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 
 	private void button(GuiGraphicsExtractor g, Font font, int x, int y, int w, String text,
 			GuiPaint.ButtonStyle style) {
-		boolean hot = inside(mouseX, mouseY, x, y, w, BUTTON_H);
-		GuiPaint.button(g, x, y, w, BUTTON_H, style, hot);
-		Component label = GuiWidgets.fitted(font, text, w - 10);
-		int color = switch (style) {
-			case PRIMARY -> 0xFFFFFFFF;
-			case DANGER -> GuiTheme.DANGER;
-			default -> hot ? GuiTheme.TEXT_PRIMARY : GuiTheme.TEXT_SECONDARY;
-		};
-		g.text(font, label, x + (w - font.width(label)) / 2, y + (BUTTON_H - UiFont.BODY_H) / 2, color, false);
+		boolean hot = GuiLayout.inside(mouseX, mouseY, x, y, w, BUTTON_H);
+		GuiPaint.button(g, font, x, y, w, BUTTON_H, text, style, hot);
 	}
 
 	@Override
 	public Component tooltipAt(Font font, double mx, double my, int x, int y, int w) {
 		refresh();
 		int listTop = y + LIST_TOP;
-		if (inside(mx, my, x, listTop + 2, w, LIST_ROWS * LIST_ROW_H)) {
+		if (GuiLayout.inside(mx, my, x, listTop + 2, w, LIST_ROWS * LIST_ROW_H)) {
 			int index = listScroll + (int) ((my - listTop - 2) / LIST_ROW_H);
 			if (index >= 0 && index < nodes.size()) {
 				RouteNode n = nodes.get(index);
@@ -198,7 +205,7 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 						index + 1, n.x(), n.y(), n.z()));
 			}
 		}
-		if (inside(mx, my, x, y + MESSAGE_Y - 2, w, 12)
+		if (GuiLayout.inside(mx, my, x, y + MESSAGE_Y - 2, w, 12)
 				&& font.width(UiFont.small(message)) > w - 12) {
 			return UiFont.text(message);
 		}
@@ -210,23 +217,23 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 		if (button != 0) return false;
 		refresh();
 		int listTop = y + LIST_TOP;
-		if (inside(mx, my, x, listTop, w, LIST_H)) {
+		if (GuiLayout.inside(mx, my, x, listTop, w, LIST_H)) {
 			int index = listScroll + (int) ((my - listTop - 2) / LIST_ROW_H);
 			if (index >= 0 && index < nodes.size()) selected = index;
 			return true;
 		}
-		if (inside(mx, my, x, y + ADD_CURRENT_Y, w, BUTTON_H)) { addCurrent(); return true; }
+		if (GuiLayout.inside(mx, my, x, y + ADD_CURRENT_Y, w, BUTTON_H)) { addCurrent(); return true; }
 		int half = halfW(w);
-		if (inside(mx, my, x, y + REMOVE_Y, half, BUTTON_H)) { removeSelected(); return true; }
-		if (inside(mx, my, x + half + GAP, y + REMOVE_Y, w - half - GAP, BUTTON_H)) { clearAction.run(); return true; }
-		if (inside(mx, my, x, y + ADD_COORDS_Y, w, BUTTON_H)) { addCoordinates(); return true; }
+		if (GuiLayout.inside(mx, my, x, y + REMOVE_Y, half, BUTTON_H)) { removeSelected(); return true; }
+		if (GuiLayout.inside(mx, my, x + half + GAP, y + REMOVE_Y, w - half - GAP, BUTTON_H)) { clearAction.run(); return true; }
+		if (GuiLayout.inside(mx, my, x, y + ADD_COORDS_Y, w, BUTTON_H)) { addCoordinates(); return true; }
 		return false;
 	}
 
 	public boolean mouseClickedEvent(MouseButtonEvent event, boolean doubled) {
 		if (fields == null) return false;
 		for (int i = 0; i < fields.length; i++) {
-			if (inside(event.x(), event.y(), fieldBoxX[i], fieldBoxY, fieldBoxW, FIELD_H)) {
+			if (GuiLayout.inside(event.x(), event.y(), fieldBoxX[i], fieldBoxY, fieldBoxW, FIELD_H)) {
 				focus(i);
 				fields[i].mouseClicked(event, doubled);
 				return true;
@@ -236,14 +243,10 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 		return false;
 	}
 
-	private static boolean inside(double mx, double my, int x, int y, int w, int h) {
-		return mx >= x && mx <= x + w && my >= y && my <= y + h;
-	}
-
 	private void addCurrent() {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc == null || mc.player == null || mc.level == null) {
-			message = "No active world";
+			setStatus("No active world", StatusTone.ERROR);
 			return;
 		}
 		applyAdd(mc.player.getX(), mc.player.getY(), mc.player.getZ());
@@ -253,26 +256,26 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 		if (fields == null) return;
 		RouteCoordinateInput.Result parsed = RouteCoordinateInput.parse(
 				fields[0].getValue(), fields[1].getValue(), fields[2].getValue());
-		if (!parsed.valid()) { message = parsed.error(); return; }
+		if (!parsed.valid()) { setStatus(parsed.error(), StatusTone.ERROR); return; }
 		applyAdd(parsed.x(), parsed.y(), parsed.z());
 	}
 
 	private void applyAdd(double x, double y, double z) {
 		String error = controller.addNode(x, y, z);
-		if (error != null) { message = "Add failed: " + error; return; }
+		if (error != null) { setStatus("Add failed: " + error, StatusTone.ERROR); return; }
 		refresh();
 		selected = nodes.size() - 1;
 		listScroll = Math.max(0, nodes.size() - LIST_ROWS);
-		message = "Added node #" + nodes.size();
+		setStatus("Added node #" + nodes.size(), StatusTone.SUCCESS);
 	}
 
 	private void removeSelected() {
-		if (selected < 0) { message = "Select a node first"; return; }
+		if (selected < 0) { setStatus("Select a node first", StatusTone.ERROR); return; }
 		int removed = selected + 1;
 		String error = controller.removeNode(removed);
-		if (error != null) { message = "Remove failed: " + error; return; }
+		if (error != null) { setStatus("Remove failed: " + error, StatusTone.ERROR); return; }
 		refresh();
-		message = "Removed node #" + removed;
+		setStatus("Removed node #" + removed, StatusTone.SUCCESS);
 	}
 
 	@Override public boolean mouseReleased(double mx, double my) { return false; }
@@ -280,7 +283,7 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 
 	@Override
 	public boolean mouseScrolled(double mx, double my, double amount, int x, int y, int w) {
-		if (!inside(mx, my, x, y + LIST_TOP, w, LIST_H)) return false;
+		if (!GuiLayout.inside(mx, my, x, y + LIST_TOP, w, LIST_H)) return false;
 		listScroll = Math.max(0, Math.min(Math.max(0, nodes.size() - LIST_ROWS),
 				listScroll - (int) Math.signum(amount)));
 		return true;
@@ -313,12 +316,12 @@ public final class RouteEditorSetting implements GuiWidgets.Setting {
 		return true;
 	}
 
-	public boolean hasFocusedField() { return focusedField >= 0; }
 	public void setFieldsVisible(boolean visible) {
 		if (fields == null) return;
 		for (EditBox field : fields) field.setVisible(visible);
 		if (!visible) releaseFocus();
 	}
+
 	public void releaseFocus() {
 		focusedField = -1;
 		if (fields != null) for (EditBox field : fields) field.setFocused(false);

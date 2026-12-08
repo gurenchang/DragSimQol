@@ -7,19 +7,19 @@ import java.util.List;
  * Places a page's settings into section cards (Minecraft-independent geometry).
  *
  * A {@link GuiWidgets.SectionHeader} opens a new card; following rows go inside it with
- * horizontal padding and hairline dividers. Self-framed widgets (page hero, page title,
- * segmented control) span the full width outside any card. Rows before the first header
- * get an untitled card. All y values are relative to the unscrolled content top.
+ * horizontal padding and hairline dividers. Self-framed widgets (page hero, segmented
+ * control) span the full width outside any card. Rows before the first header get an
+ * untitled card. All y values are relative to the unscrolled content top.
  */
 public final class GuiContent {
 	public static final int TOP_PAD = 4;
-	public static final int CARD_PAD_X = 12;
+	public static final int CARD_PAD_X = GuiTheme.PADDING;
 	public static final int CARD_PAD_TOP = 2;
 	public static final int CARD_PAD_BOTTOM = 4;
 
 	/** A setting at its row position; `divider` = draw a hairline above it. */
 	public record Placed(GuiWidgets.Setting setting, int x, int y, int w, boolean divider) {
-		public int h() { return setting.height(); }
+		public int h() { return setting.height(w); }
 	}
 
 	public record Card(int y, int h) {
@@ -33,7 +33,6 @@ public final class GuiContent {
 
 	public static boolean selfFramed(GuiWidgets.Setting setting) {
 		return setting instanceof GuiWidgets.PageActionSetting
-				|| setting instanceof GuiWidgets.PageTitle
 				|| setting instanceof GuiWidgets.SegmentedSetting;
 	}
 
@@ -50,7 +49,7 @@ public final class GuiContent {
 				if (cardY >= 0) y = closeCard(cards, cardY, y);
 				cardY = -1;
 				rows.add(new Placed(setting, 0, y, width, false));
-				y += setting.height() + GuiTheme.CARD_GAP;
+				y += setting.height(width) + GuiTheme.CARD_GAP;
 				previousIsRow = false;
 				continue;
 			}
@@ -65,7 +64,7 @@ public final class GuiContent {
 				previousIsRow = false;
 			}
 			rows.add(new Placed(setting, innerX, y, innerW, previousIsRow && !header));
-			y += setting.height();
+			y += setting.height(innerW);
 			previousIsRow = !header;
 		}
 		if (cardY >= 0) y = closeCard(cards, cardY, y);
