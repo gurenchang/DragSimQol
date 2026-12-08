@@ -385,6 +385,7 @@ public final class ZealotPathOverlay {
 			Vec3 playerPos, WarpPreview warp, double pulse) {
 		double x0 = playerPos.x - cam.x, y0 = playerPos.y + 0.2 - cam.y, z0 = playerPos.z - cam.z;
 		double x1 = warp.toX() - cam.x, y1 = warp.toY() + RIBBON_Y - cam.y, z1 = warp.toZ() - cam.z;
+		if (Math.hypot(x1 - x0, z1 - z0) < 0.9) return;
 		int topCol = WorldRender.argb(WARP_CYAN_RGB, 0x24 + 0x10 * pulse);
 		int botCol = WorldRender.argb(WARP_CYAN_RGB, 0x00);
 

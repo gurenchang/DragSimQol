@@ -78,8 +78,8 @@ public final class ZealotController {
 	private static final double SPECIAL_MELEE_STOP_DIST = 2.2;
 	private static final double SPECIAL_MELEE_RANGE = 3.8;
 	private static final double SPECIAL_MELEE_AIM_TOLERANCE_DEG = 12.0;
-	/** Time spent swimming before triggering an AOTE rescue warp onto a dry shore block. */
-	private static final long WATER_WARP_RESCUE_MS = 1_400L;
+	/** Minimum cooldown between water-rescue AOTE bursts (ms). */
+	private static final long WATER_RESCUE_COOLDOWN_MS = 650L;
 	/** Only count a missing entity as a kill when its last known position was well within server tracking range. */
 	private static final double KILL_CONFIRM_MAX_DIST = 28.0;
 	/** Treat action-bar mana readings older than 10 s as stale. */
@@ -99,6 +99,7 @@ public final class ZealotController {
 	private final ZealotPathfinder pathfinder = new ZealotPathfinder();
 	private final ZealotSteering steering = new ZealotSteering();
 	private final ZealotWarpPlan warpPlan = new ZealotWarpPlan();
+	private final ZealotWaterEscape waterEscape = new ZealotWaterEscape();
 	private final ZealotAim aim = new ZealotAim();
 	private final ZealotInputSession input = new ZealotInputSession();
 	private final ZealotStats stats = new ZealotStats();
@@ -163,12 +164,10 @@ public final class ZealotController {
 	private double recoveryStartZ;
 	private double recoveryYaw;
 
-	// Path replan & water escape tracking
+	// Path replan tracking
 	private long lastPathPlanMs;
 	private double lastPathGoalX;
 	private double lastPathGoalZ;
-	private long inWaterSinceMs;
-	private boolean waterRescueWarp;
 
 	public ZealotController() {
 		instance = this;
@@ -242,9 +241,8 @@ public final class ZealotController {
 		pathfinder.clear();
 		steering.reset();
 		warpPlan.reset();
+		waterEscape.reset();
 		lastPathPlanMs = 0L;
-		inWaterSinceMs = 0L;
-		waterRescueWarp = false;
 		aim.syncTo(mc.player.getYRot(), mc.player.getXRot());
 		stats.start(now);
 
@@ -295,9 +293,8 @@ public final class ZealotController {
 		queuedUseClick = false;
 		queuedAttackClick = false;
 		useHoldUntilMs = 0L;
-		inWaterSinceMs = 0L;
-		waterRescueWarp = false;
 		warpPlan.reset();
+		waterEscape.reset();
 
 		input.releaseAll(mc);
 		pathfinder.clear();
@@ -397,6 +394,18 @@ public final class ZealotController {
 		// Accurate kill confirmation: dead entity or vanished while well inside tracking range
 		updatePendingKills(mc, player, now);
 
+		// 2. Water escape (2-stage vertical UP -> horizontal dry-land AOTE + overhang breakout)
+		// Runs before target timeout checks so swimming/rescuing doesn't spam target timeouts.
+		boolean inWaterNow = isPlayerInWater(mc, player);
+		if (waterEscape.isActive() || inWaterNow) {
+			if (state == State.WARPING && warpPlan.isActive()) {
+				warpPlan.reset();
+			}
+			currentTarget = target;
+			tickWaterEscape(mc, player, target, weaponSlotIdx, warpSlotIdx, inWaterNow, now);
+			return;
+		}
+
 		// Validate target lifetime & HP damage progress; if abandoned, re-select on the SAME tick
 		if (target != null && updateTargetHealthAndTimeout(target, now)) {
 			sel = selector.select(raw, player.getYRot(), -1,
@@ -411,22 +420,11 @@ public final class ZealotController {
 		}
 		currentTarget = target;
 
-		// 2. Active warp sub-sequence takes priority over normal movement/casting
+		// 2b. Active warp sub-sequence takes priority over normal movement/casting
 		if (state == State.WARPING) {
 			input.setUseHeld(mc, false);
 			tickWarping(mc, player, target, weaponSlotIdx, warpSlotIdx, now);
 			return;
-		}
-
-		// 2b. Water escape: if fallen into a Bruiser Hideout water pool, swim + jump out (or AOTE-rescue onto shore)
-		if (isPlayerInWater(mc, player)) {
-			tickWaterEscape(mc, player, weaponSlotIdx, warpSlotIdx, now);
-			return;
-		}
-		if (inWaterSinceMs != 0L) {
-			inWaterSinceMs = 0L;
-			lastPathPlanMs = 0L;
-			resetStuckBaseline(player, now);
 		}
 
 		// Ensure we hold the main weapon slot outside of warping
@@ -463,8 +461,15 @@ public final class ZealotController {
 					aim.applyToPlayer(mc, lookYaw, cruisePitchDeg,
 							settings.getTurnSpeedDps(), settings.isMouseSteps());
 				}
-				if (!Double.isNaN(recoveryYaw) && ZealotSteering.hasSafeGroundAhead(mc, recoveryYaw)) {
-					MoveWant move = ZealotSteering.wasdForHeading(recoveryYaw, player.getYRot(), player.onGround());
+				MoveWant airSafety = !player.onGround() && !Double.isNaN(recoveryYaw)
+						? ZealotSteering.computeAirborneSafetyMove(mc, recoveryYaw, player.getYRot())
+						: null;
+				if (airSafety != null) {
+					input.apply(mc, airSafety);
+				} else if (!Double.isNaN(recoveryYaw) && ZealotSteering.hasSafeGroundAhead(mc, recoveryYaw)) {
+					boolean safeJump = player.onGround() && player.horizontalCollision
+							&& ZealotSteering.isJumpLandingSafe(mc, recoveryYaw);
+					MoveWant move = ZealotSteering.wasdForHeading(recoveryYaw, player.getYRot(), safeJump);
 					input.apply(mc, move);
 				} else {
 					input.releaseMovement(mc);
@@ -517,12 +522,14 @@ public final class ZealotController {
 		double pathYaw = RotationMath.wrapDegrees(
 				RotationMath.targetYaw(navX - player.getX(), navZ - player.getZ()));
 		boolean pathJumpHint = nextNode != null && nextNode.jumpNode()
-				&& player.onGround() && nextNode.horizDist(player.getX(), player.getZ()) <= 2.3;
+				&& player.onGround() && nextNode.horizDist(player.getX(), player.getZ()) <= 1.65;
 
-		// Local reactive safety guard (cliff safety + dynamic obstacles like freshly placed Golem blocks)
+		// Local reactive safety guard (cliff/water safety, Jump Boost landing guard, dynamic obstacles)
 		ZealotSteering.Plan steer = steering.steerAroundObstacles(mc, pathYaw, now);
 		double moveYaw = steer.steeredYaw();
-		boolean needsJump = steer.needsJump() || (pathJumpHint && !steer.pathBlocked());
+		boolean needsJump = steer.needsJump()
+				|| (pathJumpHint && !steer.pathBlocked() && ZealotSteering.isJumpLandingSafe(mc, moveYaw));
+		boolean allowSprint = !steer.suppressSprint();
 
 		// Evaluate path-aligned warp corridor (requires >= 7.2 m full body-sweep clearance; eliminates wall-TPs!)
 		boolean warpAllowedNow = canConsiderWarp(player, goalHorizDist, warpSlotIdx, weaponSlotIdx, now);
@@ -553,8 +560,14 @@ public final class ZealotController {
 				: NORMAL_APPROACH_STOP_DIST;
 		boolean shouldMove = !steer.pathBlocked()
 				&& (target == null || target.horizontalDist() > stopDist || !target.lineOfSight());
-		if (shouldMove) {
-			MoveWant move = ZealotSteering.wasdForHeading(moveYaw, player.getYRot(), needsJump);
+		MoveWant airborneSafety = !player.onGround()
+				? ZealotSteering.computeAirborneSafetyMove(mc, moveYaw, player.getYRot())
+				: null;
+		if (airborneSafety != null) {
+			// Mid-air water/cliff brake overrides forward drift so Jump Boost arcs land back on dry ground!
+			input.apply(mc, airborneSafety);
+		} else if (shouldMove) {
+			MoveWant move = ZealotSteering.wasdForHeading(moveYaw, player.getYRot(), needsJump, allowSprint);
 			input.apply(mc, move);
 			checkStuck(mc, player, target, shootable, pathYaw, now);
 		} else {
@@ -817,11 +830,7 @@ public final class ZealotController {
 		double warpPitch = warpPlan.lockedPitch();
 		aim.applyToPlayer(mc, warpYaw, warpPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
 
-		boolean inWaterNow = isPlayerInWater(mc, player);
-		if (inWaterNow) {
-			// Keep swimming upward while waiting for water-rescue AOTE click
-			input.apply(mc, ZealotSteering.wasdForHeading(warpYaw, player.getYRot(), true));
-		} else if (ZealotSteering.hasSafeGroundAhead(mc, warpYaw)) {
+		if (ZealotSteering.hasSafeGroundAhead(mc, warpYaw)) {
 			input.apply(mc, ZealotSteering.wasdForHeading(warpYaw, player.getYRot(), false));
 		} else {
 			input.releaseMovement(mc);
@@ -829,19 +838,13 @@ public final class ZealotController {
 
 		double dist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
 		boolean holdingWarp = player.getInventory().getSelectedSlot() == warpSlotIdx;
-		boolean safeToContinue;
-		if (waterRescueWarp) {
-			// Water-rescue warp aims straight up onto dry land (short 3..10 m climb out of deep pool)
-			safeToContinue = inWaterNow;
-		} else {
-			// Re-validate full 7.2 m body-sweep corridor from current position before EVERY click!
-			WarpPreview liveWarp = dist >= settings.getWeaponRange() * 0.72
-					? ZealotPathfinder.validateWarpCorridor(mc.level, player, player.getEyePosition(),
-							player.getYRot(), player.getXRot(), goalX, goalZ)
-					: null;
-			pathfinder.advance(player.getX(), player.getY(), player.getZ(), liveWarp);
-			safeToContinue = liveWarp != null;
-		}
+		// Re-validate full 7.2 m body-sweep corridor from current position before EVERY click!
+		WarpPreview liveWarp = dist >= settings.getWeaponRange() * 0.72
+				? ZealotPathfinder.validateWarpCorridor(mc.level, player, player.getEyePosition(),
+						player.getYRot(), player.getXRot(), goalX, goalZ)
+				: null;
+		pathfinder.advance(player.getX(), player.getY(), player.getZ(), liveWarp);
+		boolean safeToContinue = liveWarp != null;
 
 		Action action = warpPlan.tick(holdingWarp, safeToContinue);
 		switch (action) {
@@ -856,7 +859,6 @@ public final class ZealotController {
 				queuedSlot = weaponSlotIdx;
 				lastWarpBurstEndMs = now;
 				lastPathPlanMs = 0L; // Replan immediately from post-TP position
-				waterRescueWarp = false;
 				state = target != null ? State.ENGAGING : State.ROAMING;
 				resetStuckBaseline(player, now);
 			}
@@ -868,59 +870,138 @@ public final class ZealotController {
 				|| !mc.level.getFluidState(player.blockPosition()).isEmpty();
 	}
 
-	/** Swims upward toward the nearest dry shore block; uses Slot 2 AOTE rescue warp if stuck in a deep pool. */
-	private void tickWaterEscape(Minecraft mc, LocalPlayer player, int weaponSlotIdx, int warpSlotIdx, long now) {
+	/**
+	 * Drives 2-stage water escape: overhang breakout -> vertical UP AOTE warp -> mid-air horizontal AOTE
+	 * onto verified dry inland ground (or quick swim-out on a shallow 1-block bank).
+	 */
+	private void tickWaterEscape(Minecraft mc, LocalPlayer player, Candidate target,
+			int weaponSlotIdx, int warpSlotIdx, boolean inWaterNow, long now) {
 		input.setUseHeld(mc, false);
-		state = State.RECOVERING;
-		if (inWaterSinceMs == 0L) {
-			inWaterSinceMs = now;
+		ZealotWaterEscape.Phase prevPhase = waterEscape.phase();
+		if (prevPhase == ZealotWaterEscape.Phase.INACTIVE) {
 			MacroLogger.get().detail(String.format(Locale.ROOT,
 					"ZEALOT_WATER_ESCAPE start pos=(%.1f,%.1f,%.1f)", player.getX(), player.getY(), player.getZ()));
 		}
-		if (player.getInventory().getSelectedSlot() != weaponSlotIdx) {
-			queuedSlot = weaponSlotIdx;
-		}
 
-		Point shore = ZealotPathfinder.findNearestDryLand(mc, 14);
-		double swimYaw = shore != null
+		boolean onDryGround = !inWaterNow && player.onGround()
+				&& ZealotSteering.hasDryGroundBelow(mc.level, player.getX(), player.getY(), player.getZ(), 1.5);
+		int overheadClear = ZealotPathfinder.overheadClearance(mc, 9);
+		Point shore = ZealotPathfinder.findNearestDryLand(mc, 18);
+		Point openSkyWater = overheadClear < ZealotWaterEscape.MIN_OVERHEAD_FOR_UP_WARP
+				? ZealotPathfinder.findNearestOpenSkyWater(mc, 10)
+				: null;
+
+		boolean warpConfigured = settings.isAutoWarp() && warpSlotIdx != weaponSlotIdx
+				&& !player.getInventory().getItem(warpSlotIdx).isEmpty();
+		boolean manaOk = !hasFreshMana(now) || warpManaCost <= 0 || stats.manaCurrent() >= warpManaCost;
+		boolean canWarpNow = warpConfigured && manaOk
+				&& (now - lastWarpBurstEndMs) >= WATER_RESCUE_COOLDOWN_MS;
+		boolean holdingWarp = player.getInventory().getSelectedSlot() == warpSlotIdx;
+
+		double preferredYaw = shore != null
 				? RotationMath.wrapDegrees(RotationMath.targetYaw(shore.x() - player.getX(), shore.z() - player.getZ()))
 				: player.getYRot();
-		double shoreDist = shore != null ? shore.horizDist(player.getX(), player.getZ()) : 0.0;
-		double aimPitch = -8.0;
-		WarpPreview rescuePreview = null;
-
-		boolean canRescueWarp = shore != null && (now - inWaterSinceMs) >= WATER_WARP_RESCUE_MS
-				&& settings.isAutoWarp() && warpSlotIdx != weaponSlotIdx
-				&& (now - lastWarpBurstEndMs) >= WARP_BURST_COOLDOWN_MS
-				&& shoreDist >= 2.8 && shoreDist <= 12.0
-				&& !player.getInventory().getItem(warpSlotIdx).isEmpty();
-		if (canRescueWarp) {
-			net.minecraft.world.phys.Vec3 eye = player.getEyePosition();
-			net.minecraft.world.phys.Vec3 landTarget = new net.minecraft.world.phys.Vec3(
-					shore.x(), shore.y() + 1.35, shore.z());
-			if (ZealotTarget.hasLineOfSight(mc.level, player, eye, landTarget)) {
-				double rawPitch = RotationMath.targetPitch(landTarget.y - eye.y, shoreDist);
-				aimPitch = RotationMath.clamp(rawPitch, -42.0, 5.0);
-				rescuePreview = new WarpPreview(player.getX(), player.getY() + 0.4, player.getZ(),
-						shore.x(), shore.y(), shore.z(), swimYaw, aimPitch, shoreDist);
+		double bestUpPitch = -84.0;
+		double bestUpClear = 0.0;
+		if (canWarpNow || waterEscape.isWarpingPhase()) {
+			for (double testPitch : new double[] { -84.0, -78.0, -72.0 }) {
+				double clear = ZealotPathfinder.probeUpwardWarpClearance(mc.level, player, preferredYaw, testPitch, 10.0);
+				if (clear > bestUpClear) {
+					bestUpClear = clear;
+					bestUpPitch = testPitch;
+				}
 			}
 		}
 
-		if (shore != null) {
-			pathfinder.publishDirect(shore.x(), shore.y(), shore.z(), true, rescuePreview, now);
-		}
-		aim.applyToPlayer(mc, swimYaw, aimPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
-		// Always hold Jump in water so Minecraft floats to surface and climbs over 1-block banks.
-		input.apply(mc, ZealotSteering.wasdForHeading(swimYaw, player.getYRot(), true));
+		WarpPreview horizPlan = (prevPhase == ZealotWaterEscape.Phase.WARP_UP_WAIT
+				|| prevPhase == ZealotWaterEscape.Phase.WARP_HORIZ_AIM)
+				? ZealotPathfinder.planHorizontalWaterRescue(mc, shore)
+				: null;
 
-		if (rescuePreview != null
-				&& Math.abs(RotationMath.yawDelta(swimYaw, player.getYRot())) <= 12.0
-				&& Math.abs(aimPitch - player.getXRot()) <= 10.0) {
-			waterRescueWarp = true;
-			startWarpBurst(warpSlotIdx, 1, swimYaw, aimPitch);
+		ZealotWaterEscape.Inputs inputs = new ZealotWaterEscape.Inputs(
+				inWaterNow, onDryGround,
+				player.getX(), player.getY(), player.getZ(),
+				player.getYRot(), player.getXRot(),
+				overheadClear, canWarpNow, holdingWarp,
+				shore, openSkyWater, bestUpPitch, bestUpClear, horizPlan, now);
+		ZealotWaterEscape.Output out = waterEscape.tick(inputs);
+
+		if (out.phase() != prevPhase && out.phase() == ZealotWaterEscape.Phase.ESCAPE_OVERHANG) {
 			MacroLogger.get().detail(String.format(Locale.ROOT,
-					"ZEALOT_WATER_WARP_RESCUE shore=(%.1f,%.1f,%.1f) dist=%.1f",
-					shore.x(), shore.y(), shore.z(), shoreDist));
+					"ZEALOT_WATER_OVERHANG pos=(%.1f,%.1f,%.1f) overhead=%d openSky=%s",
+					player.getX(), player.getY(), player.getZ(), overheadClear,
+					openSkyWater != null ? String.format(Locale.ROOT, "(%.1f,%.1f,%.1f)",
+							openSkyWater.x(), openSkyWater.y(), openSkyWater.z()) : "none"));
+		}
+
+		switch (out.action()) {
+			case NONE -> {
+				if (!waterEscape.isWarpingPhase() && player.getInventory().getSelectedSlot() != weaponSlotIdx) {
+					queuedSlot = weaponSlotIdx;
+				}
+			}
+			case SELECT_WARP_SLOT -> queuedSlot = warpSlotIdx;
+			case CLICK_WARP_UP -> {
+				AlertMonitor.expectTeleport();
+				queuedUseClick = true;
+				stats.recordWarp();
+				MacroLogger.get().detail(String.format(Locale.ROOT,
+						"ZEALOT_WATER_RESCUE_UP pos=(%.1f,%.1f,%.1f) yaw=%.1f pitch=%.1f clear=%.1f",
+						player.getX(), player.getY(), player.getZ(), out.aimYaw(), out.aimPitch(), bestUpClear));
+			}
+			case CLICK_WARP_HORIZ -> {
+				AlertMonitor.expectTeleport();
+				queuedUseClick = true;
+				stats.recordWarp();
+				WarpPreview wp = out.visualPreview();
+				MacroLogger.get().detail(String.format(Locale.ROOT,
+						"ZEALOT_WATER_RESCUE_HORIZ from=(%.1f,%.1f,%.1f) land=(%.1f,%.1f,%.1f) yaw=%.1f pitch=%.1f",
+						player.getX(), player.getY(), player.getZ(),
+						wp != null ? wp.toX() : 0.0, wp != null ? wp.toY() : 0.0, wp != null ? wp.toZ() : 0.0,
+						out.aimYaw(), out.aimPitch()));
+			}
+			case RETURN_WEAPON_SLOT -> {
+				queuedSlot = weaponSlotIdx;
+				lastWarpBurstEndMs = now;
+				lastPathPlanMs = 0L;
+				resetStuckBaseline(player, now);
+			}
+		}
+
+		if (out.finished()) {
+			state = target != null ? State.ENGAGING : State.ROAMING;
+			lastPathPlanMs = 0L;
+			resetStuckBaseline(player, now);
+			MacroLogger.get().detail(String.format(Locale.ROOT,
+					"ZEALOT_WATER_ESCAPE done pos=(%.1f,%.1f,%.1f)", player.getX(), player.getY(), player.getZ()));
+			return;
+		}
+
+		state = waterEscape.isWarpingPhase() ? State.WARPING : State.RECOVERING;
+
+		if (out.visualGoal() != null) {
+			pathfinder.publishDirect(out.visualGoal().x(), out.visualGoal().y(), out.visualGoal().z(),
+					out.holdJump(), out.visualPreview(), now);
+		} else if (out.visualPreview() != null) {
+			WarpPreview wp = out.visualPreview();
+			pathfinder.publishDirect(wp.toX(), wp.toY(), wp.toZ(), false, wp, now);
+		}
+
+		double speedDps = out.unclampedPitch()
+				? Math.max(settings.getTurnSpeedDps(), 280.0)
+				: settings.getTurnSpeedDps();
+		if (out.unclampedPitch()) {
+			aim.applyToPlayerUnclampedPitch(mc, out.aimYaw(), out.aimPitch(), speedDps, settings.isMouseSteps());
+		} else {
+			aim.applyToPlayer(mc, out.aimYaw(), out.aimPitch(), speedDps, settings.isMouseSteps());
+		}
+
+		if (out.moveActive()) {
+			input.apply(mc, ZealotSteering.wasdForHeading(out.moveYaw(), player.getYRot(), out.holdJump(), false));
+		} else if (out.holdJump()) {
+			input.apply(mc, new MoveWant(false, false, false, false, false, true));
+		} else {
+			input.releaseMovement(mc);
 		}
 	}
 

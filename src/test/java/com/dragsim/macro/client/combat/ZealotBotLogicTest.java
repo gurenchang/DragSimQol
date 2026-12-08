@@ -318,4 +318,103 @@ class ZealotBotLogicTest {
 		assertEquals(9.5, ZealotController.approachStopDistance(ZealotType.BRUISER, false, true, 5.0), 1e-6);
 		assertEquals(2.2, ZealotController.approachStopDistance(ZealotType.SPECIAL, false, false, 5.0), 1e-6);
 	}
+
+	@Test
+	void aimUnclampedVerticalPitchReachesStraightUpForWaterRescue() {
+		ZealotAim aim = new ZealotAim();
+		aim.syncTo(0.0, 0.0);
+		for (int i = 0; i < 35; i++) {
+			aim.step(0.0, -84.0, 280.0, false, -89.0, 89.0);
+		}
+		assertEquals(-84.0, aim.pitch(), 1.2, "unclamped water-rescue pitch must reach -84°");
+	}
+
+	@Test
+	void waterEscapeHandlesOverhangBreakoutAndTwoStageUpThenHorizontalWarp() {
+		ZealotWaterEscape escape = new ZealotWaterEscape(new Random(7L));
+		ZealotPathfinder.Point shore = new ZealotPathfinder.Point(-684.5, -13.0, -286.5, true);
+		ZealotPathfinder.Point openSky = new ZealotPathfinder.Point(-676.5, -14.0, -282.5, false);
+		ZealotPathfinder.WarpPreview horizPlan = new ZealotPathfinder.WarpPreview(
+				-676.5, -6.5, -282.5, -684.0, -13.0, -286.0, 118.0, 14.0, 9.0);
+
+		// 1. Pinned under rock overhang (overheadClear=0): enters ESCAPE_OVERHANG with holdJump=false!
+		ZealotWaterEscape.Output o1 = escape.tick(new ZealotWaterEscape.Inputs(
+				true, false, -678.5, -15.8, -282.7, 180.0, -8.0,
+				0, true, false, shore, openSky, -84.0, 0.0, null, 1_000L));
+		assertEquals(ZealotWaterEscape.Phase.ESCAPE_OVERHANG, o1.phase());
+		assertFalse(o1.holdJump(), "must release Jump when head is pinned directly under ceiling");
+		assertTrue(o1.moveActive());
+
+		// 2. Brief 1-tick water bob (inWater=false, onDryGround=false) must NOT exit water escape
+		ZealotWaterEscape.Output bob = escape.tick(new ZealotWaterEscape.Inputs(
+				false, false, -677.5, -14.1, -282.5, 118.0, -8.0,
+				8, true, false, shore, null, -84.0, 9.0, null, 1_100L));
+		assertEquals(ZealotWaterEscape.Phase.SWIM_OUT, bob.phase());
+		assertFalse(bob.finished());
+
+		// 3. After deep-pool grace (350 ms) in open water -> transitions to Stage 1 WARP_UP_AIM + Slot 2
+		ZealotWaterEscape.Output startUp = escape.tick(new ZealotWaterEscape.Inputs(
+				true, false, -676.5, -14.2, -282.5, 118.0, -8.0,
+				8, true, false, shore, null, -84.0, 9.0, null, 1_450L));
+		assertEquals(ZealotWaterEscape.Phase.WARP_UP_AIM, startUp.phase());
+		assertEquals(ZealotWaterEscape.Action.SELECT_WARP_SLOT, startUp.action());
+		assertTrue(startUp.unclampedPitch());
+		assertEquals(-84.0, startUp.aimPitch(), 1e-6);
+
+		// 4. Holding Slot 2 & aimed straight up -> fires CLICK_WARP_UP within 1..3 ticks
+		ZealotWaterEscape.Action upAction = ZealotWaterEscape.Action.NONE;
+		long t = 1_500L;
+		for (int i = 0; i < 6 && upAction != ZealotWaterEscape.Action.CLICK_WARP_UP; i++, t += 50L) {
+			ZealotWaterEscape.Output out = escape.tick(new ZealotWaterEscape.Inputs(
+					true, false, -676.5, -14.2, -282.5, startUp.aimYaw(), -84.0,
+					8, true, true, shore, null, -84.0, 9.0, null, t));
+			upAction = out.action();
+		}
+		assertEquals(ZealotWaterEscape.Action.CLICK_WARP_UP, upAction);
+		assertEquals(ZealotWaterEscape.Phase.WARP_UP_WAIT, escape.phase());
+
+		// 5. Server TP lifts player +7.7 blocks (-14.2 -> -6.5) -> immediately transitions to Stage 2 WARP_HORIZ_AIM!
+		ZealotWaterEscape.Output afterUp = escape.tick(new ZealotWaterEscape.Inputs(
+				false, false, -676.5, -6.5, -282.5, startUp.aimYaw(), -84.0,
+				5, true, true, shore, null, -84.0, 5.0, horizPlan, t + 50L));
+		assertEquals(ZealotWaterEscape.Phase.WARP_HORIZ_AIM, afterUp.phase());
+		assertEquals(ZealotWaterEscape.Action.NONE, afterUp.action(), "must wait MIN_UP_TO_HORIZ_TICKS before 2nd click");
+
+		// 6. Camera pitches down to horizPlan (118°, +14°) -> fires CLICK_WARP_HORIZ after >= 3 ticks
+		ZealotWaterEscape.Action horizAction = ZealotWaterEscape.Action.NONE;
+		for (int i = 0; i < 6 && horizAction != ZealotWaterEscape.Action.CLICK_WARP_HORIZ; i++, t += 50L) {
+			ZealotWaterEscape.Output out = escape.tick(new ZealotWaterEscape.Inputs(
+					false, false, -676.5, -7.2, -282.5, 118.0, 14.0,
+					5, true, true, shore, null, -84.0, 5.0, horizPlan, t + 100L));
+			horizAction = out.action();
+		}
+		assertEquals(ZealotWaterEscape.Action.CLICK_WARP_HORIZ, horizAction);
+		assertEquals(ZealotWaterEscape.Phase.WARP_RETURN, escape.phase());
+
+		// 7. Humanized return delay -> RETURN_WEAPON_SLOT and finished=true
+		ZealotWaterEscape.Action retAction = ZealotWaterEscape.Action.NONE;
+		boolean finished = false;
+		for (int i = 0; i < 10 && !finished; i++, t += 50L) {
+			ZealotWaterEscape.Output out = escape.tick(new ZealotWaterEscape.Inputs(
+					false, true, -684.0, -13.0, -286.0, 118.0, 14.0,
+					9, true, true, shore, null, -84.0, 9.0, null, t + 150L));
+			retAction = out.action();
+			finished = out.finished();
+		}
+		assertEquals(ZealotWaterEscape.Action.RETURN_WEAPON_SLOT, retAction);
+		assertTrue(finished);
+		assertFalse(escape.isActive());
+
+		// 8. Shallow 1-block bank exits cleanly on dry ground without wasting a warp
+		ZealotWaterEscape shallow = new ZealotWaterEscape(new Random(9L));
+		ZealotPathfinder.Point lowShore = new ZealotPathfinder.Point(2.5, 5.0, 0.5, true);
+		ZealotWaterEscape.Output s1 = shallow.tick(new ZealotWaterEscape.Inputs(
+				true, false, 0.5, 4.1, 0.5, 0.0, 0.0, 8, true, false, lowShore, null, -84.0, 9.0, null, 2_000L));
+		assertEquals(ZealotWaterEscape.Phase.SWIM_OUT, s1.phase());
+		assertEquals(ZealotWaterEscape.Action.NONE, s1.action());
+		ZealotWaterEscape.Output s2 = shallow.tick(new ZealotWaterEscape.Inputs(
+				false, true, 2.5, 5.0, 0.5, 0.0, 0.0, 8, true, false, lowShore, null, -84.0, 9.0, null, 2_300L));
+		assertTrue(s2.finished());
+		assertFalse(shallow.isActive());
+	}
 }

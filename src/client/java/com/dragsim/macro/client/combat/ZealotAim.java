@@ -98,6 +98,12 @@ public final class ZealotAim {
 	}
 
 	public void step(double targetYaw, double targetPitch, double speedDps, boolean withTremor) {
+		step(targetYaw, targetPitch, speedDps, withTremor, MIN_PITCH, MAX_PITCH);
+	}
+
+	/** Advances one tick with explicit pitch clamp bounds (used by steep upward water-rescue warps). */
+	public void step(double targetYaw, double targetPitch, double speedDps, boolean withTremor,
+			double minPitch, double maxPitch) {
 		if (!synced) {
 			syncTo(targetYaw, targetPitch);
 			return;
@@ -105,7 +111,7 @@ public final class ZealotAim {
 		prevYaw = yaw;
 		prevPitch = pitch;
 
-		double clampedTargetPitch = RotationMath.clamp(targetPitch, MIN_PITCH, MAX_PITCH);
+		double clampedTargetPitch = RotationMath.clamp(targetPitch, minPitch, maxPitch);
 		MiningBotRotation.Angles planned = rotation.update(targetYaw, clampedTargetPitch, Math.max(40.0, speedDps));
 		double speedPerTick = Math.hypot(
 				planned.yaw() - rotation.previousYaw(),
@@ -119,9 +125,20 @@ public final class ZealotAim {
 		hasApplied = true;
 	}
 
-	/** Steps and applies the new angles to the player with optional mouse sensitivity rounding. */
+	/** Steps and applies the new angles to the player with standard combat pitch clamping [-55°, +55°]. */
 	public void applyToPlayer(Minecraft mc, double targetYaw, double targetPitch,
 			double speedDps, boolean mouseSteps) {
+		applyToPlayer(mc, targetYaw, targetPitch, speedDps, mouseSteps, MIN_PITCH, MAX_PITCH);
+	}
+
+	/** Steps and applies angles with full vertical pitch range [-89°, +89°] (for vertical water-rescue warps). */
+	public void applyToPlayerUnclampedPitch(Minecraft mc, double targetYaw, double targetPitch,
+			double speedDps, boolean mouseSteps) {
+		applyToPlayer(mc, targetYaw, targetPitch, speedDps, mouseSteps, -89.0, 89.0);
+	}
+
+	private void applyToPlayer(Minecraft mc, double targetYaw, double targetPitch,
+			double speedDps, boolean mouseSteps, double minPitch, double maxPitch) {
 		if (mc == null || mc.player == null) return;
 		LocalPlayer player = mc.player;
 		double externalDelta = syncIfExternalChange(player.getYRot(), player.getXRot());
@@ -131,7 +148,7 @@ public final class ZealotAim {
 					externalDelta, player.getYRot(), player.getXRot()));
 		}
 
-		step(targetYaw, targetPitch, speedDps, true);
+		step(targetYaw, targetPitch, speedDps, true, minPitch, maxPitch);
 
 		float appliedYaw;
 		float appliedPitch;

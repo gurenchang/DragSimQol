@@ -171,4 +171,56 @@ class ZealotPathfinderTest {
 		assertFalse(world.isFluid((int) Math.floor(shore.x()), 4, (int) Math.floor(shore.z())));
 		assertTrue(shore.horizDist(0.5, 5.5) <= 2.6, "must pick closest shore bank, got dist=" + shore.horizDist(0.5, 5.5));
 	}
+
+	@Test
+	void overhangAndDeepPoolHelpersDetectCeilingOpenSkyAndRejectWaterSeabed() {
+		GridWorld world = new GridWorld(4);
+		// Replicate Bruiser Hideout undercut lake bank:
+		// Solid seabed at Y=0, water at Y=1..2 for x=[0..5], z=[0..5]
+		// Solid rock overhang at Y=3..4 over x=[0..1], z=[0..5] (dry top surface at Y=5!)
+		for (int x = 0; x <= 5; x++) {
+			for (int z = 0; z <= 5; z++) {
+				world.setBlock(x, 4, z, 0.0); // remove default floorY=4 over lake
+				world.setBlock(x, 0, z, 1.0); // seabed
+				world.setWater(x, 1, z);
+				world.setWater(x, 2, z);
+				if (x <= 1) {
+					world.setBlock(x, 3, z, 1.0); // rock overhang right above water!
+					world.setBlock(x, 4, z, 1.0); // dry bank top standable at Y=5
+				}
+			}
+		}
+		// Player stuck under overhang at (0.5, 1.2, 2.5) -> head at 3.0 touches Y=3 rock!
+		assertEquals(0, ZealotPathfinder.overheadClearance(world, 0.5, 1.2, 2.5, 8),
+				"rock shelf directly above head must report 0 blocks overhead clearance");
+		// Open water at (3.5, 1.2, 2.5) has full clear sky above
+		assertEquals(8, ZealotPathfinder.overheadClearance(world, 3.5, 1.2, 2.5, 8));
+
+		// Open-sky water finder guides player out from under the overhang to x >= 2
+		Point openWater = ZealotPathfinder.findNearestOpenSkyWater(world, 0.5, 1.2, 2.5, 8);
+		assertNotNull(openWater);
+		assertTrue(openWater.x() >= 2.0, "must escape overhang toward open water, got " + openWater);
+
+		// Deep dry shore (Y=5 from Y=1.2 -> dy=+4) is still found cleanly
+		Point dry = ZealotPathfinder.findNearestDryLand(world, 3.5, 1.2, 2.5, 12);
+		assertNotNull(dry);
+		assertEquals(5.0, dry.y(), 1e-6);
+
+		// Critical regression check: seabed beneath water MUST NOT count as dry ground from elevated/mid-air Y!
+		assertFalse(ZealotPathfinder.hasDryGroundBelow(world, 3.5, 6.0, 2.5, 10),
+				"seabed under water must NEVER pass hasDryGroundBelow");
+		assertTrue(ZealotPathfinder.hasDryGroundBelow(world, -2.5, 6.0, 2.5, 10),
+				"dry ground on bank must pass hasDryGroundBelow");
+
+		// Jump Boost V landing-zone guard: jumping toward +X (yaw=-90) from dry bank (-1.5, 5, 2.5)
+		// crosses 2-block rim [0..1] and lands in water [2..5] -> must be flagged UNSAFE!
+		double jbReach = ZealotSteering.estimateJumpHorizReach(5, 0.35);
+		double normalReach = ZealotSteering.estimateJumpHorizReach(0, 0.25);
+		assertTrue(jbReach >= 5.5 && jbReach > normalReach + 2.0,
+				"Jump Boost V reach (" + jbReach + ") must exceed normal reach (" + normalReach + ")");
+		assertFalse(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, -90.0, jbReach),
+				"Jump Boost V jump toward nearby water lake must be blocked");
+		assertTrue(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, 90.0, jbReach),
+				"Jump Boost V jump inland away from water must be allowed");
+	}
 }

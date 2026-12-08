@@ -36,7 +36,9 @@ public final class ZealotPathfinder {
 	/** Soft penalty for walking along a cliff/void rim. */
 	private static final double CLIFF_ADJACENT_PENALTY = 2.6;
 	/** Soft penalty for walking along the edge of water pools (e.g. Bruiser Hideout). */
-	private static final double WATER_ADJACENT_PENALTY = 2.2;
+	private static final double WATER_ADJACENT_PENALTY = 3.2;
+	/** Mild 2-block inland buffer penalty around water pools so Jump Boost steps don't hug the shore. */
+	private static final double WATER_BUFFER_PENALTY = 1.0;
 	/** Small cost for jumping up 1 block so flat paths around bumps are preferred. */
 	private static final double STEP_UP_PENALTY = 0.65;
 	/** Minimum unobstructed corridor distance required before firing an AOTE/AOTV warp (eliminates wall-TPs!). */
@@ -135,7 +137,7 @@ public final class ZealotPathfinder {
 				mc.player.getX(), mc.player.getY(), mc.player.getZ(), maxRadius);
 	}
 
-	/** Pure nearest dry-shore search: prioritizes closest accessible low-climb banks around a water pool. */
+	/** Pure nearest dry-shore search (searches dy = -1..+10 to cover deep Bruiser Hideout pools). */
 	public static Point findNearestDryLand(WorldView world, double px, double py, double pz, int maxRadius) {
 		int cx = (int) Math.floor(px);
 		int cy = (int) Math.floor(py + 0.2);
@@ -148,12 +150,12 @@ public final class ZealotPathfinder {
 					if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
 					int x = cx + dx;
 					int z = cz + dz;
-					for (int dy = -1; dy <= 4; dy++) {
+					for (int dy = -1; dy <= 10; dy++) {
 						int y = cy + dy;
 						if (!isStandable(world, x, y, z)) continue;
 						// Prefer shore blocks near the player's height (easy swim-jump out over 1-block bank)
 						double dist = Math.hypot(x + 0.5 - px, z + 0.5 - pz);
-						double climbPen = dy > 1 ? (dy - 1) * 2.5 : (dy < 0 ? 0.5 : 0.0);
+						double climbPen = dy > 1 ? (dy - 1) * 1.4 : (dy < 0 ? 0.5 : 0.0);
 						double score = dist + climbPen;
 						if (score < bestScore) {
 							bestScore = score;
@@ -169,6 +171,249 @@ public final class ZealotPathfinder {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * Counts consecutive clear non-solid blocks directly above the player's head across a small footprint
+	 * (detects underwater overhangs/rock shelves that block both swimming up and vertical AOTE warps).
+	 */
+	public static int overheadClearance(Minecraft mc, int maxCheck) {
+		if (mc == null || mc.player == null || mc.level == null) return 0;
+		return overheadClearance(clientWorldView(mc.level),
+				mc.player.getX(), mc.player.getY(), mc.player.getZ(), maxCheck);
+	}
+
+	public static int overheadClearance(WorldView world, double px, double py, double pz, int maxCheck) {
+		int startY = (int) Math.floor(py + 1.82);
+		double[] offsets = { 0.0, -0.26, 0.26 };
+		int clear = 0;
+		for (int dy = 0; dy < maxCheck; dy++) {
+			int y = startY + dy;
+			for (double ox : offsets) {
+				for (double oz : offsets) {
+					int bx = (int) Math.floor(px + ox);
+					int bz = (int) Math.floor(pz + oz);
+					if (!world.isLoaded(bx, y, bz) || world.blockHeight(bx, y, bz) > 0.05) {
+						return clear;
+					}
+				}
+			}
+			clear++;
+		}
+		return clear;
+	}
+
+	/**
+	 * Finds the nearest water/open column with >= 5 blocks of open vertical air above the water surface,
+	 * used to swim cleanly out from underneath rock overhangs before firing a vertical AOTE rescue warp.
+	 */
+	public static Point findNearestOpenSkyWater(Minecraft mc, int maxRadius) {
+		if (mc == null || mc.player == null || mc.level == null) return null;
+		return findNearestOpenSkyWater(clientWorldView(mc.level),
+				mc.player.getX(), mc.player.getY(), mc.player.getZ(), maxRadius);
+	}
+
+	public static Point findNearestOpenSkyWater(WorldView world, double px, double py, double pz, int maxRadius) {
+		int cx = (int) Math.floor(px);
+		int cy = (int) Math.floor(py + 0.2);
+		int cz = (int) Math.floor(pz);
+		Point best = null;
+		double bestDist = Double.MAX_VALUE;
+		for (int r = 1; r <= maxRadius; r++) {
+			for (int dx = -r; dx <= r; dx++) {
+				for (int dz = -r; dz <= r; dz++) {
+					if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
+					int x = cx + dx;
+					int z = cz + dz;
+					// Must have passable body space at swim height (or 1 block up/down)
+					int swimY = Integer.MIN_VALUE;
+					for (int dy : new int[] { 0, 1, -1, 2 }) {
+						int ty = cy + dy;
+						if (world.isLoaded(x, ty, z) && world.blockHeight(x, ty, z) <= 0.05
+								&& world.blockHeight(x, ty + 1, z) <= 0.05) {
+							swimY = ty;
+							break;
+						}
+					}
+					if (swimY == Integer.MIN_VALUE) continue;
+					// Find water surface (or swimY + 1) and verify >= 5 consecutive clear blocks straight up
+					int skyBase = swimY;
+					while (skyBase < swimY + 4 && world.isFluid(x, skyBase, z)) {
+						skyBase++;
+					}
+					boolean openAbove = true;
+					for (int k = 0; k < 5; k++) {
+						if (!world.isLoaded(x, skyBase + k, z) || world.blockHeight(x, skyBase + k, z) > 0.05) {
+							openAbove = false;
+							break;
+						}
+					}
+					if (!openAbove) continue;
+					double dist = Math.hypot(x + 0.5 - px, z + 0.5 - pz);
+					if (dist < bestDist) {
+						bestDist = dist;
+						best = new Point(x + 0.5, skyBase, z + 0.5, false);
+					}
+				}
+			}
+			if (best != null) {
+				break;
+			}
+		}
+		return best;
+	}
+
+	/**
+	 * Finds inland dry standable landing targets suitable for Stage 2 horizontal AOTE water rescue
+	 * (prefers dry spots with dry cardinal neighbors at comfortable 4..10 m AOTE horizontal range).
+	 */
+	public static List<Point> findInlandDryCandidates(WorldView world, double px, double py, double pz, int maxRadius) {
+		int cx = (int) Math.floor(px);
+		int cy = (int) Math.floor(py);
+		int cz = (int) Math.floor(pz);
+		record ScoredPoint(Point pt, double score) {}
+		List<ScoredPoint> found = new ArrayList<>();
+		for (int dx = -maxRadius; dx <= maxRadius; dx++) {
+			for (int dz = -maxRadius; dz <= maxRadius; dz++) {
+				double hdist = Math.hypot(dx, dz);
+				if (hdist < 3.0 || hdist > maxRadius) continue;
+				int x = cx + dx;
+				int z = cz + dz;
+				for (int dy = 2; dy >= -10; dy--) {
+					int y = cy + dy;
+					if (!isStandable(world, x, y, z)) continue;
+					int dryNeighbors = 0;
+					for (int[] c : CARDINALS) {
+						if (isStandable(world, x + c[0], y, z + c[1])
+								|| isStandable(world, x + c[0], y + 1, z + c[1])
+								|| isStandable(world, x + c[0], y - 1, z + c[1])) {
+							dryNeighbors++;
+						}
+					}
+					// Favor inland spots (3-4 dry neighbors) near ideal AOTE range (~7.5 m)
+					double rangePen = Math.abs(hdist - 7.5) * 0.7;
+					double edgePen = (4 - dryNeighbors) * 2.4;
+					double climbPen = dy > 0 ? dy * 2.0 : 0.0;
+					found.add(new ScoredPoint(new Point(x + 0.5, y, z + 0.5, false), rangePen + edgePen + climbPen));
+					break;
+				}
+			}
+		}
+		found.sort((a, b) -> Double.compare(a.score(), b.score()));
+		List<Point> out = new ArrayList<>(Math.min(24, found.size()));
+		for (int i = 0; i < found.size() && i < 24; i++) {
+			out.add(found.get(i).pt());
+		}
+		return out;
+	}
+
+	/**
+	 * Measures unobstructed ray clearance for a steep upward AOTE warp across 3 shoulder rays.
+	 */
+	public static double probeUpwardWarpClearance(ClientLevel level, LocalPlayer player,
+			double yaw, double pitch, double maxDist) {
+		if (level == null || player == null) return 0.0;
+		Vec3 eye = player.getEyePosition();
+		Vec3 dir = directionVector(yaw, pitch);
+		double yRad = Math.toRadians(yaw);
+		double rx = -Math.cos(yRad);
+		double rz = -Math.sin(yRad);
+		double minClear = maxDist;
+		for (double lat : new double[] { 0.0, -0.26, 0.26 }) {
+			Vec3 origin = new Vec3(eye.x + rx * lat, eye.y, eye.z + rz * lat);
+			Vec3 end = origin.add(dir.scale(maxDist));
+			HitResult hit = level.clip(new ClipContext(
+					origin, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+			double d = hit.getType() == HitResult.Type.MISS ? maxDist : origin.distanceTo(hit.getLocation());
+			if (d < minClear) {
+				minClear = d;
+			}
+		}
+		return minClear;
+	}
+
+	/**
+	 * Plans Stage 2 (horizontal) AOTE/AOTV water-rescue warp from an elevated mid-air apex straight onto
+	 * verified dry inland ground (never over water or void).
+	 */
+	public static WarpPreview planHorizontalWaterRescue(Minecraft mc, Point fallbackShore) {
+		if (mc == null || mc.player == null || mc.level == null) return null;
+		ClientLevel level = mc.level;
+		LocalPlayer player = mc.player;
+		Vec3 eye = player.getEyePosition();
+		double px = player.getX();
+		double py = player.getY();
+		double pz = player.getZ();
+
+		WorldView view = clientWorldView(level);
+		List<Point> candidates = new ArrayList<>(findInlandDryCandidates(view, px, py, pz, 14));
+		if (fallbackShore != null) {
+			candidates.add(fallbackShore);
+		}
+		for (Point cand : candidates) {
+			double dx = cand.x() - px;
+			double dz = cand.z() - pz;
+			double horiz = Math.hypot(dx, dz);
+			if (horiz < 2.5) continue;
+			double yaw = RotationMath.wrapDegrees(RotationMath.targetYaw(dx, dz));
+			double rawPitch = RotationMath.targetPitch((cand.y() + 1.4) - eye.y, horiz);
+			double pitch = RotationMath.clamp(rawPitch, -12.0, 28.0);
+			WarpPreview wp = validateHorizontalWaterRescueVector(level, player, eye, yaw, pitch);
+			if (wp != null) {
+				return wp;
+			}
+		}
+		// Radial fallback: sweep 16 directions at gentle level/downward pitch for ANY clear dry landing
+		for (double testPitch : new double[] { 6.0, 18.0, -4.0 }) {
+			for (int i = 0; i < 16; i++) {
+				double yaw = RotationMath.wrapDegrees(player.getYRot() + i * 22.5);
+				WarpPreview wp = validateHorizontalWaterRescueVector(level, player, eye, yaw, testPitch);
+				if (wp != null) {
+					return wp;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static WarpPreview validateHorizontalWaterRescueVector(ClientLevel level, LocalPlayer player,
+			Vec3 eye, double yaw, double pitch) {
+		Vec3 dir = directionVector(yaw, pitch);
+		double yRad = Math.toRadians(yaw);
+		double rx = -Math.cos(yRad);
+		double rz = -Math.sin(yRad);
+		double minClear = MAX_WARP_SWEEP_DIST;
+		for (double dy : new double[] { 0.0, -0.75 }) {
+			for (double lat : SHOULDER_OFFSETS) {
+				Vec3 origin = new Vec3(eye.x + rx * lat, eye.y + dy, eye.z + rz * lat);
+				Vec3 end = origin.add(dir.scale(MAX_WARP_SWEEP_DIST));
+				HitResult hit = level.clip(new ClipContext(
+						origin, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+				double d = hit.getType() == HitResult.Type.MISS ? MAX_WARP_SWEEP_DIST : origin.distanceTo(hit.getLocation());
+				if (d < minClear) {
+					minClear = d;
+				}
+			}
+		}
+		if (minClear < 3.4) {
+			return null;
+		}
+		double estDist = Math.min(8.0, minClear - 0.7);
+		Vec3 landEye = eye.add(dir.scale(estDist));
+		double landFeetY = landEye.y - 1.55;
+		if (!hasSafeLanding(level, landEye.x, landFeetY, landEye.z, 14)) {
+			return null;
+		}
+		if (minClear > 9.5) {
+			double farDist = Math.min(11.0, minClear - 0.7);
+			Vec3 farEye = eye.add(dir.scale(farDist));
+			if (!hasSafeLanding(level, farEye.x, farEye.y - 1.55, farEye.z, 14)) {
+				return null;
+			}
+		}
+		double floorY = findDryFloorY(level, landEye.x, landFeetY, landEye.z, 14);
+		return new WarpPreview(player.getX(), player.getY() + 0.2, player.getZ(),
+				landEye.x, floorY, landEye.z, yaw, pitch, minClear);
 	}
 
 	/** Computes (or updates) a 3D smoothed path in the live Minecraft world. */
@@ -551,15 +796,48 @@ public final class ZealotPathfinder {
 		for (int[] c : CARDINALS) {
 			int ax = x + c[0];
 			int az = z + c[1];
-			if (world.isFluid(ax, y, az) || world.isFluid(ax, y - 1, az)) {
+			if (dropsIntoFluid(world, ax, y, az, MAX_DROP_BLOCKS)) {
 				pen += WATER_ADJACENT_PENALTY;
 			} else if (!isBodyClear(world, ax, y, az)) {
 				pen += WALL_ADJACENT_PENALTY;
 			} else if (!hasGroundWithin(world, ax, y - 1, az, MAX_DROP_BLOCKS)) {
 				pen += CLIFF_ADJACENT_PENALTY;
 			}
+			// 2-block shoreline buffer: gently steer A* inland from elevated water rims
+			int bx = x + c[0] * 2;
+			int bz = z + c[1] * 2;
+			if (dropsIntoFluid(world, bx, y, bz, MAX_DROP_BLOCKS)) {
+				pen += WATER_BUFFER_PENALTY;
+			}
 		}
 		return pen;
+	}
+
+	/** True if the column at (x, z) encounters fluid before any solid floor within {@code maxDrop} blocks below {@code y}. */
+	static boolean dropsIntoFluid(WorldView world, int x, int y, int z, int maxDrop) {
+		for (int dy = 0; dy <= maxDrop + 1; dy++) {
+			int ty = y - dy;
+			if (!world.isLoaded(x, ty, z)) return false;
+			if (world.isFluid(x, ty, z)) return true;
+			if (dy >= 1 && world.blockHeight(x, ty, z) > 0.55) return false;
+		}
+		return false;
+	}
+
+	/** Pure fluid-aware dry-ground check below (x, y, z): returns false if water/lava or void is hit first. */
+	public static boolean hasDryGroundBelow(WorldView world, double x, double y, double z, int maxDrop) {
+		int bx = (int) Math.floor(x);
+		int bz = (int) Math.floor(z);
+		int startY = (int) Math.floor(y + 0.2);
+		for (int dy = 0; dy <= maxDrop; dy++) {
+			int ty = startY - dy;
+			if (!world.isLoaded(bx, ty, bz)) return false;
+			if (world.isFluid(bx, ty, bz)) return false;
+			if (world.blockHeight(bx, ty, bz) > 0.05) {
+				return !world.isFluid(bx, ty + 1, bz);
+			}
+		}
+		return false;
 	}
 
 	private static int snapToFloor(WorldView world, int x, int y, int z, int range) {
@@ -595,18 +873,24 @@ public final class ZealotPathfinder {
 	private static boolean hasGroundWithin(WorldView world, int x, int startY, int z, int maxDrop) {
 		for (int dy = 0; dy <= maxDrop; dy++) {
 			if (!world.isLoaded(x, startY - dy, z)) return false;
+			if (world.isFluid(x, startY - dy, z)) return false;
 			if (world.blockHeight(x, startY - dy, z) > 0.55) return true;
 		}
 		return false;
 	}
 
 	private static boolean hasSafeLanding(ClientLevel level, double x, double feetY, double z) {
+		return hasSafeLanding(level, x, feetY, z, MAX_DROP_BLOCKS + 2);
+	}
+
+	private static boolean hasSafeLanding(ClientLevel level, double x, double feetY, double z, int maxDrop) {
 		int bx = (int) Math.floor(x);
 		int bz = (int) Math.floor(z);
 		int sy = (int) Math.floor(feetY + 0.3);
-		for (int dy = 0; dy <= MAX_DROP_BLOCKS + 2; dy++) {
+		for (int dy = 0; dy <= maxDrop; dy++) {
 			BlockPos pos = new BlockPos(bx, sy - dy, bz);
 			if (!level.isLoaded(pos)) return false;
+			if (!level.getFluidState(pos).isEmpty()) return false;
 			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
 				// Confirm 2-block dry headroom above the floor we'd land on
 				BlockPos head1 = pos.above();
@@ -618,6 +902,20 @@ public final class ZealotPathfinder {
 			}
 		}
 		return false;
+	}
+
+	private static double findDryFloorY(ClientLevel level, double x, double feetY, double z, int maxDrop) {
+		int bx = (int) Math.floor(x);
+		int bz = (int) Math.floor(z);
+		int sy = (int) Math.floor(feetY + 0.3);
+		for (int dy = 0; dy <= maxDrop; dy++) {
+			BlockPos pos = new BlockPos(bx, sy - dy, bz);
+			if (!level.isLoaded(pos)) break;
+			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
+				return pos.getY() + 1.0;
+			}
+		}
+		return feetY;
 	}
 
 	private static WorldView clientWorldView(ClientLevel level) {
