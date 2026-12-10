@@ -1,34 +1,51 @@
+<div align="center">
+
+<img src="docs/assets/social-preview.png" alt="DragSimQol — Minecraft 26.1.2 向け Fabric クライアントMOD" width="100%" />
+
 # DragSimQol
 
-> [English](README.md) | **日本語**
+**DragSim 向け Fabric 26.1.2 クライアント QoL & 自動化MOD**
 
-Minecraft 26.1.2 向けの Fabric クライアントMOD。DragSim 向けの採掘・戦闘マクロ、スタッフチェック等のアラート、各種表示・QoL機能をまとめたもの。サーバー側への導入は不要。
+[![CI](https://img.shields.io/github/actions/workflow/status/gurenchang/DragSimQol/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Build)](https://github.com/gurenchang/DragSimQol/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/gurenchang/DragSimQol?style=for-the-badge&color=8b5cf6&label=Release)](https://github.com/gurenchang/DragSimQol/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/gurenchang/DragSimQol/total?style=for-the-badge&color=38bdf8&label=Downloads)](https://github.com/gurenchang/DragSimQol/releases)
+[![Minecraft](https://img.shields.io/badge/Minecraft-26.1.2-22c55e?style=for-the-badge)](https://fabricmc.net/)
+[![Fabric](https://img.shields.io/badge/Fabric-0.19.5+-dbd0b4?style=for-the-badge)](https://fabricmc.net/)
+[![License](https://img.shields.io/github/license/gurenchang/DragSimQol?style=for-the-badge&color=64748b)](LICENSE)
 
-## 動作環境
+[English](README.md) | **日本語**
 
-- **Minecraft**: 26.1.2
-- **Fabric Loader**: 0.19.5 以上
-- **Fabric API**: `0.155.3+26.1.2`
-- **Java**: 25
+</div>
+
+---
+
+Minecraft 26.1.2 向けの Fabric クライアントMOD。DragSim 向けの採掘・戦闘マクロ、スタッフチェック等のアラート、3Dパスファインド可視化、モダン ESP、各種 QoL 機能をまとめたもの。サーバー側への導入は不要で、操作はすべてバニラのキー入力経路のみを使用します（生パケット送信なし）。
+
+## 導入方法
+
+1. **Minecraft 26.1.2** に **Fabric Loader `0.19.5` 以上** と [**Fabric API**](https://modrinth.com/mod/fabric-api)（`0.155.3+26.1.2`）を導入します。
+2. [**GitHub Releases**](https://github.com/gurenchang/DragSimQol/releases/latest) から最新の `DragSimQol-<version>.jar` をダウンロードします。
+3. `.minecraft/mods/` に Fabric API と一緒に配置して起動します（**Java 25** が必要）。
+4. ゲーム内で `/zealotgui`（または「操作設定 → DragSim Macro」で設定したキー）から設定画面を開きます。
 
 ## 機能
 
 ### Zealot Bot（Dragon's Nest / Bruiser Hideout）
 
-バニラのキー入力経路のみ（生パケット不使用）で動作する、クラスター優先型の Zealot / Bruiser 自動周回ボット。
+リプレイ実測データに基づいて設計された、クラスター優先型の Zealot / Bruiser 自動周回ボット。
 
 - **開始/停止**: `G` キー、または `/zealot start` / `/zealot stop`（`/zealot status` で状態確認）
 - **武器モード（`Auto` / `Ability (FoT)` / `Death Bow`）**:
   - **Auto**: Weapon Slot のアイテム名・Lore から Death Bow / Shortbow を自動判別して切り替え。
-  - **Ability (FoT)**: アイテムの Lore から `Cooldown`・`Mana Cost` を自動読み取りし、自然な右クリック短押し＋3体バウンス優先で攻撃。クールダウン中の近接織り交ぜ（**Melee Weave**）にも対応。
-  - **Death Bow (Shortbow)**: 左クリック即射（マナ消費0・バニラ弓引き無し）、Minecraft 厳密弾道計算（初速 `3.0 b/t`・重力・空気抵抗）＋移動標的への偏差エイム＋曲線 LOS 判定＋距離別ヒットボックス許容角＋8バウンス（最大9体）密集優先＋2発ごとのソフトターゲット切替で ping 遅延中の無駄打ちを削減。
+  - **Ability (FoT)**: アイテム Lore から `Cooldown`・`Mana Cost` を自動読み取りし、自然な右クリック短押し＋3体バウンス優先で攻撃。クールダウン中の近接織り交ぜ（**Melee Weave**）にも対応。
+  - **Death Bow (Shortbow)**: 左クリック即射（マナ消費0・バニラ弓引き無し）、Minecraft 厳密弾道計算（初速 `3.0 b/t`・重力 `0.05`・空気抵抗 `0.99`）＋移動標的への偏差エイム＋曲線 LOS 判定＋距離別ヒットボックス許容角＋8バウンス（最大9体）密集優先＋2発ごとのソフトターゲット切替で ping 遅延中の無駄打ちを削減。
 - **対象設定**: `Zealot` / `Zealot Bruiser` / 優先対象の `Special Zealot` を個別に ON/OFF 可能。
-- **3Dパスファインディング＆ワープ**:
-  - 幅を考慮した 3D A* 経路探索・壁/崖/水辺マージン・Jump Boost 到達高度対応の着地安全チェック・空中ウォーターブレーキ。
+- **3Dパスファインディング＆ワープ・水中脱出**:
+  - 幅を考慮した **3D A\*** 経路探索・壁/崖/水辺マージン・Jump Boost 到達高度対応の着地安全チェック・空中ウォーターブレーキ。
   - 障害物クリアランス検証付きの **AOTE / AOTV** 自動ワープと、アクションバーのマナ残量監視。
   - **2段階水中脱出**: 岩のせり出しの下から自動で抜け出し、真上ワープ → 水平ワープで安全な内陸へ復帰。
-  - Catmull-Rom 3D ホログラフィック経路リボン＆ワープ軌道ビジュアライザー（ON/OFF 可能）。
-- **コマンド**: `/zealot mode auto|ability|deathbow`、`/zealot slot <1-9>`、`/zealot warpslot <1-9>`、`/zealot warp on|off`、`/zealot bruiser on|off`、`/zealot melee on|off`、`/zealot bowrange <m>`、`/zealot path on|off`、`/zealot roam on|off`、`/zealot range <m>`、`/zealot speed <dps>`。
+  - **3D ホログラフィック経路表示**: Catmull-Rom 経路リボン・流れる方向シェブロン・段差マーカー・放物線ワープ軌道を表示（ON/OFF 可能）。
+- **入力の人間化**: 滑らかな曲線エイム＋手ぶれ＋マウス感度刻み、`toggleSprint: true` 対応、2〜5 tick ジャンプ保持、WASD ヒステリシス。
 
 ### Mining Bot（その場で採掘）
 
@@ -46,7 +63,7 @@ Minecraft 26.1.2 向けの Fabric クライアントMOD。DragSim 向けの採�
 
 - **開始/停止**: `H` キー
 - **ルート編集**: GUI、または `/mining route add|remove|clear|list|show`（`/routewalker` も同じ）。
-- Auto Turn / WASD Only モード切替、ルート逸脱チェック、3Dルート表示に対応。
+- Auto Turn / WASD Only モード切替、ルート逸脱チェック、`toggleSprint` 対応、3Dルート表示に対応。
 
 ### 戦闘補助ユーティリティ
 
@@ -71,31 +88,46 @@ Minecraft 26.1.2 向けの Fabric クライアントMOD。DragSim 向けの採�
 - クライアント限定のマントと China Hat 表示。
 - **録画モード（Recording / Stealth Mode）**: HUD・ESP・経路表示・トースト・チャット通知など MOD 由来の画面表示をすべて非表示にしたまま、マクロとアラートのみ裏で稼働継続。
 
-## 操作
+## 操作・コマンド
 
-| 操作 | 既定キー |
-| --- | --- |
-| Zealot Bot ON/OFF | `G` |
-| Route Walker ON/OFF | `H` |
-| Mining Bot ON/OFF | `J` |
-| 設定 GUI を開く | 未割当（`/zealotgui` でも開ける） |
-| 録画モード ON/OFF | 未割当 |
-| Bonemerang 連続投擲 | 未割当 |
+| 操作 | 既定キー | コマンド |
+| --- | --- | --- |
+| Zealot Bot ON/OFF | `G` | `/zealot start` · `/zealot stop` · `/zealot status` |
+| Route Walker ON/OFF | `H` | `/mining route ...` · `/routewalker ...` |
+| Mining Bot ON/OFF | `J` | `/miningbot start` · `/miningbot stop` |
+| 設定 GUI を開く | 未割当 | `/zealotgui` |
+| 録画モード ON/OFF | 未割当 | — |
+| Bonemerang 連続投擲 | 未割当 | — |
+| 出現エンティティ履歴 | — | `/spawnlog` |
 
-キーは Minecraft の「操作設定」→「DragSim Macro」カテゴリで変更可能。
-設定はすべて GUI から変更でき、`config/dragsimmacro*.json` に自動保存される。
+<details>
+<summary><b><code>/zealot</code> サブコマンド一覧</b></summary>
 
-## ビルド
+- `/zealot mode auto|ability|deathbow` — 武器モード切替
+- `/zealot slot <1-9>` — メイン武器スロット設定
+- `/zealot warpslot <1-9>` — ワープ剣スロット設定
+- `/zealot warp on|off` — AOTE/AOTV 自動ワープ ON/OFF
+- `/zealot bruiser on|off` — Zealot Bruiser 対象 ON/OFF
+- `/zealot melee on|off` — Melee Weave（Ability モード時）ON/OFF
+- `/zealot bowrange <12-48>` — Death Bow 射程設定
+- `/zealot path on|off` — 3D 経路ビジュアライザー ON/OFF
+- `/zealot roam on|off` — アリーナ自動巡回 ON/OFF
+- `/zealot range <20-80>` — 索敵距離設定
+- `/zealot speed <80-540>` — 基準カメラ旋回速度（deg/s）
 
-JDK 25 が必要。
+</details>
+
+キーは Minecraft の「操作設定 → DragSim Macro」カテゴリで変更可能。設定はすべて GUI から変更でき、`config/dragsimmacro*.json` に自動保存されます。
+
+## ソースからビルド
+
+**JDK 25** が必要です。
 
 ```bash
-./gradlew build       # build/libs/ に jar を生成
+./gradlew build       # build/libs/ に jar を生成し、全339件のユニットテストを実行
 ./gradlew test        # JUnit 5 ユニットテストを実行
 ./gradlew runClient   # 開発用クライアントを起動
 ```
-
-生成された jar を **Fabric API** と一緒に `.minecraft/mods/` に配置する。
 
 ## ライセンス
 
