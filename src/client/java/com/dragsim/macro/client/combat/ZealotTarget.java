@@ -45,18 +45,27 @@ public final class ZealotTarget {
 			boolean lineOfSight,
 			int clusterSize,
 			int currentHp,
-			int maxHp) {
+			int maxHp,
+			double vx,
+			double vz) {
 
 		public Candidate(int entityId, ZealotType type, double x, double y, double z, double aimY,
 				double distance, double horizontalDist, double yaw, double pitch,
 				boolean lineOfSight, int clusterSize) {
 			this(entityId, type, x, y, z, aimY, distance, horizontalDist, yaw, pitch,
-					lineOfSight, clusterSize, -1, -1);
+					lineOfSight, clusterSize, -1, -1, 0.0, 0.0);
+		}
+
+		public Candidate(int entityId, ZealotType type, double x, double y, double z, double aimY,
+				double distance, double horizontalDist, double yaw, double pitch,
+				boolean lineOfSight, int clusterSize, int currentHp, int maxHp) {
+			this(entityId, type, x, y, z, aimY, distance, horizontalDist, yaw, pitch,
+					lineOfSight, clusterSize, currentHp, maxHp, 0.0, 0.0);
 		}
 
 		public Candidate withClusterSize(int size) {
 			return new Candidate(entityId, type, x, y, z, aimY, distance, horizontalDist,
-					yaw, pitch, lineOfSight, size, currentHp, maxHp);
+					yaw, pitch, lineOfSight, size, currentHp, maxHp, vx, vz);
 		}
 
 		public boolean hasHp() {
@@ -72,8 +81,17 @@ public final class ZealotTarget {
 		return MIN_AIM_HEIGHT_FRACTION + unit * (MAX_AIM_HEIGHT_FRACTION - MIN_AIM_HEIGHT_FRACTION);
 	}
 
-	/** Scans the client world for alive matching Zealots within range, Y-band, and reachable pitch. */
+	/** Scans the client world for alive matching Zealots (direct straight-line aim for right-click abilities). */
 	public static List<Candidate> scan(Minecraft mc, ZealotSettings settings) {
+		return scan(mc, settings, false);
+	}
+
+	/**
+	 * Scans the client world for alive matching Zealots within range, Y-band, and reachable pitch.
+	 * When {@code shortbowMode} is {@code true} (Death Bow), solves exact arrow ballistics + target
+	 * velocity lead and verifies curved parabolic arc clearance.
+	 */
+	public static List<Candidate> scan(Minecraft mc, ZealotSettings settings, boolean shortbowMode) {
 		List<Candidate> out = new ArrayList<>();
 		if (mc == null || mc.player == null || mc.level == null) {
 			return out;
@@ -117,14 +135,36 @@ public final class ZealotTarget {
 			double adz = ez - eye.z;
 			double horiz = Math.hypot(adx, adz);
 			double dist = Math.sqrt(distSq);
-			double yaw = RotationMath.wrapDegrees(RotationMath.targetYaw(adx, adz));
-			double pitch = RotationMath.targetPitch(ady, horiz);
-			if (Math.abs(pitch) > MAX_CANDIDATE_PITCH_DEG) {
-				continue;
+			double evx = entity.getX() - entity.xo;
+			double evz = entity.getZ() - entity.zo;
+			// Reject huge 1-tick jumps (teleport/spawn) as zero velocity
+			if (Math.hypot(evx, evz) > 0.65) {
+				evx = 0.0;
+				evz = 0.0;
 			}
-			boolean los = hasLineOfSight(level, player, eye, aimPos);
+
+			double yaw;
+			double pitch;
+			boolean los;
+			if (shortbowMode) {
+				ZealotBallistics.AimSolution sol = ZealotBallistics.solveArrowAim(
+						eye.x, eye.y, eye.z, ex, aimY, ez, evx, evz);
+				yaw = sol.yawDeg();
+				pitch = sol.pitchDeg();
+				if (Math.abs(pitch) > MAX_CANDIDATE_PITCH_DEG) {
+					continue;
+				}
+				los = ZealotBallistics.hasBallisticClearance(level, player, eye, sol, dist);
+			} else {
+				yaw = RotationMath.wrapDegrees(RotationMath.targetYaw(adx, adz));
+				pitch = RotationMath.targetPitch(ady, horiz);
+				if (Math.abs(pitch) > MAX_CANDIDATE_PITCH_DEG) {
+					continue;
+				}
+				los = hasLineOfSight(level, player, eye, aimPos);
+			}
 			out.add(new Candidate(entity.getId(), parsed.type(), ex, ey, ez, aimY, dist, horiz,
-					yaw, pitch, los, 1, parsed.currentHp(), parsed.maxHp()));
+					yaw, pitch, los, 1, parsed.currentHp(), parsed.maxHp(), evx, evz));
 		}
 		return out;
 	}

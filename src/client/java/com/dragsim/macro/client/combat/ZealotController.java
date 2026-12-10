@@ -65,12 +65,16 @@ public final class ZealotController {
 	private static final long IN_RANGE_TIMEOUT_MS = 6_000L;
 	private static final long CHASE_TIMEOUT_MS = 12_000L;
 	private static final long SPECIAL_TARGET_TIMEOUT_MS = 14_000L;
-	/** Abandon non-Special targets that take 0 HP damage across 2 consecutive casts. */
+	/** Abandon non-Special targets that take 0 HP damage across 2 FoT casts or 5 Shortbow shots. */
 	private static final int MAX_UNDAMAGED_CASTS_NORMAL = 2;
+	private static final int MAX_UNDAMAGED_SHOTS_SHORTBOW = 5;
 	private static final long UNKILLABLE_CAST_SETTLE_MS = 650L;
+	private static final long UNKILLABLE_SHORTBOW_WINDOW_MS = 1_400L;
 	private static final long UNKILLABLE_IGNORE_MS = 5_000L;
-	/** Ranged weapons stop closing at 9.5 m with LOS; melee weave closes to 2.6 m during cooldown; Special to 2.2 m. */
+	/** Ranged weapons stop closing at 9.5 m (FoT) or 14.0 m (Death Bow); melee weave to 2.6 m; Special to 2.2 m / 6.0 m. */
 	private static final double NORMAL_APPROACH_STOP_DIST = 9.5;
+	private static final double BOW_APPROACH_STOP_DIST = 14.0;
+	private static final double SPECIAL_BOW_STOP_DIST = 6.0;
 	private static final double MELEE_WEAVE_TRIGGER_DIST = 6.5;
 	private static final double MELEE_WEAVE_STOP_DIST = 2.6;
 	private static final double MELEE_WEAVE_RANGE = 3.6;
@@ -82,6 +86,7 @@ public final class ZealotController {
 	private static final long WATER_RESCUE_COOLDOWN_MS = 650L;
 	/** Only count a missing entity as a kill when its last known position was well within server tracking range. */
 	private static final double KILL_CONFIRM_MAX_DIST = 28.0;
+	private static final double BOW_KILL_CONFIRM_MAX_DIST = 48.0;
 	/** Treat action-bar mana readings older than 10 s as stale. */
 	private static final long MANA_STALE_MS = 10_000L;
 	/** Refresh cached lore every 20 ticks (1 s) or immediately when the stack reference changes. */
@@ -122,12 +127,15 @@ public final class ZealotController {
 	// Cached item lore (avoids regex parsing every tick)
 	private ItemStack cachedWeaponStack;
 	private AbilityInfo cachedWeaponInfo = new AbilityInfo(-1L, -1);
+	private boolean cachedWeaponShortbow;
+	private volatile boolean effectiveShortbowMode;
 	private ItemStack cachedWarpStack;
 	private AbilityInfo cachedWarpInfo = new AbilityInfo(-1L, -1);
 	private int loreRefreshTick;
 
-	// Weapon, hold-use & target damage tracking
+	// Weapon, hold-use, shortbow & target damage tracking
 	private long lastCastMs;
+	private long nextBowShotReadyMs;
 	private long nextPreHoldLeadMs;
 	private long useHoldUntilMs;
 	private long nextSpecialMeleeReadyMs;
@@ -137,6 +145,7 @@ public final class ZealotController {
 	private int targetId = -1;
 	private long targetAcquiredAtMs;
 	private long targetInRangeAtMs = -1L;
+	private long firstCastOnTargetMs = -1L;
 	private int targetInitialHp = -1;
 	private boolean targetDamaged;
 	private int castsOnCurrentTarget;
@@ -184,6 +193,8 @@ public final class ZealotController {
 	public Candidate getCurrentTarget() { return currentTarget; }
 	public PathSnapshot getPathSnapshot() { return pathfinder.snapshot(); }
 	public long getWeaponCooldownMs() { return lastWeaponCooldownMs; }
+	public boolean isShortbowActive() { return effectiveShortbowMode; }
+	public double activeWeaponRange() { return effectiveShortbowMode ? settings.getBowRange() : settings.getWeaponRange(); }
 
 	public long msUntilNextCast(long nowMs) {
 		return Math.max(0L, lastCastMs + lastWeaponCooldownMs - nowMs);
@@ -254,6 +265,7 @@ public final class ZealotController {
 		resetTargetTracking();
 		pendingCastTargets.clear();
 		lastCastMs = 0L;
+		nextBowShotReadyMs = 0L;
 		nextPreHoldLeadMs = rollPreHoldLeadMs();
 		useHoldUntilMs = 0L;
 		nextSpecialMeleeReadyMs = 0L;
@@ -271,11 +283,12 @@ public final class ZealotController {
 			MacroNotifications.send(mc, "[DragSim] Warning: Weapon & TP slot are both Slot "
 					+ settings.getWeaponSlot() + " — auto-warp disabled");
 		}
+		String modeTag = effectiveShortbowMode ? "Death Bow" : "Ability";
 		MacroLogger.get().log(String.format(Locale.ROOT,
-				"ZEALOT_START weaponSlot=%d warpSlot=%d cooldownMs=%d manaCost=%d range=%.1f autoWarp=%s",
-				settings.getWeaponSlot(), settings.getWarpSlot(), lastWeaponCooldownMs, weaponManaCost,
-				settings.getWeaponRange(), settings.isAutoWarp()));
-		MacroNotifications.send(mc, "[DragSim] Zealot Bot ON — Slot " + settings.getWeaponSlot()
+				"ZEALOT_START mode=%s(%s) weaponSlot=%d warpSlot=%d cooldownMs=%d manaCost=%d range=%.1f autoWarp=%s",
+				modeTag, settings.getWeaponMode().name(), settings.getWeaponSlot(), settings.getWarpSlot(),
+				lastWeaponCooldownMs, weaponManaCost, activeWeaponRange(), settings.isAutoWarp()));
+		MacroNotifications.send(mc, "[DragSim] Zealot Bot ON (" + modeTag + ") — Slot " + settings.getWeaponSlot()
 				+ (settings.isAutoWarp() && settings.getWeaponSlot() != settings.getWarpSlot()
 						? " + TP Slot " + settings.getWarpSlot() : ""));
 		return true;
@@ -384,10 +397,16 @@ public final class ZealotController {
 		checkManaAvailability(now);
 		updateCruisePitch(now);
 
-		// 1. Scan & select cluster-scored target
-		List<Candidate> raw = ZealotTarget.scan(mc, settings);
+		// 1. Scan & select cluster-scored target (Shortbow uses arrow ballistics, 8-bounce clusters & bowRange)
+		boolean shortbow = effectiveShortbowMode;
+		double activeRange = activeWeaponRange();
+		double activeClusterRadius = shortbow ? Math.max(settings.getClusterRadius(), 10.5) : settings.getClusterRadius();
+		int maxBounceCluster = shortbow
+				? ZealotTargetSelector.DEATH_BOW_MAX_BOUNCE_CLUSTER
+				: ZealotTargetSelector.DEFAULT_MAX_BOUNCE_CLUSTER;
+		List<Candidate> raw = ZealotTarget.scan(mc, settings, shortbow);
 		Selection sel = selector.select(raw, player.getYRot(), targetId,
-				settings.getWeaponRange(), settings.getClusterRadius(), now);
+				activeRange, activeClusterRadius, maxBounceCluster, now);
 		lastCandidates = Collections.unmodifiableList(sel.evaluated());
 		Candidate target = sel.target();
 
@@ -407,13 +426,13 @@ public final class ZealotController {
 		}
 
 		// Validate target lifetime & HP damage progress; if abandoned, re-select on the SAME tick
-		if (target != null && updateTargetHealthAndTimeout(target, now)) {
+		if (target != null && updateTargetHealthAndTimeout(target, activeRange, shortbow, now)) {
 			sel = selector.select(raw, player.getYRot(), -1,
-					settings.getWeaponRange(), settings.getClusterRadius(), now);
+					activeRange, activeClusterRadius, maxBounceCluster, now);
 			lastCandidates = Collections.unmodifiableList(sel.evaluated());
 			target = sel.target();
 			if (target != null) {
-				acquireTarget(target, now);
+				acquireTarget(target, activeRange, now);
 			}
 		} else if (target == null) {
 			resetTargetTracking();
@@ -434,7 +453,7 @@ public final class ZealotController {
 		}
 
 		boolean shootable = target != null && target.lineOfSight()
-				&& target.distance() <= settings.getWeaponRange();
+				&& target.distance() <= activeRange;
 		boolean holdingWeapon = player.getInventory().getSelectedSlot() == weaponSlotIdx;
 
 		// 3. Recovery state: step around wide obstacles with cliff guard, STILL shooting if a target is in range!
@@ -532,16 +551,19 @@ public final class ZealotController {
 		boolean allowSprint = !steer.suppressSprint();
 
 		// Evaluate path-aligned warp corridor (requires >= 7.2 m full body-sweep clearance; eliminates wall-TPs!)
-		boolean warpAllowedNow = canConsiderWarp(player, goalHorizDist, warpSlotIdx, weaponSlotIdx, now);
+		// In Death Bow mode, don't interrupt an already shootable long-range target with AOTE.
+		boolean warpAllowedNow = !(shortbow && shootable)
+				&& canConsiderWarp(player, goalHorizDist, warpSlotIdx, weaponSlotIdx, now);
 		WarpPreview warpPreview = warpAllowedNow
 				? ZealotPathfinder.planWarpAlongPath(mc, path, settings.getWarpMinDistance())
 				: null;
 		path = pathfinder.advance(player.getX(), player.getY(), player.getZ(), warpPreview);
 
-		// 6. Camera aim: shootable targets first, else pre-align onto clear warp corridor, else cruise path
+		// 6. Camera aim: shootable targets first (pre-track further in Death Bow mode), else warp corridor, else cruise
+		double aimPreTrackMult = shortbow ? 1.25 : 1.15;
 		double desiredCamYaw;
 		double desiredCamPitch;
-		if (target != null && target.lineOfSight() && target.distance() <= settings.getWeaponRange() * 1.15) {
+		if (target != null && target.lineOfSight() && target.distance() <= activeRange * aimPreTrackMult) {
 			desiredCamYaw = target.yaw();
 			desiredCamPitch = target.pitch();
 		} else if (warpPreview != null) {
@@ -553,10 +575,11 @@ public final class ZealotController {
 		}
 		aim.applyToPlayer(mc, desiredCamYaw, desiredCamPitch, settings.getTurnSpeedDps(), settings.isMouseSteps());
 
-		// 7. Run-and-gun movement: stop at 9.5 m ranged, or close to 2.6 m during cooldown for melee weave (2.2 m Special)
+		// 7. Run-and-gun movement: 9.5 m ranged (FoT), 14 m (Death Bow), 2.6 m melee weave, 2.2/6.0 m Special
 		boolean weaponOnCooldown = (lastCastMs + lastWeaponCooldownMs - now) > 250L;
 		double stopDist = target != null
-				? approachStopDistance(target.type(), settings.isMeleeWeave(), weaponOnCooldown, target.horizontalDist())
+				? approachStopDistance(target.type(), settings.isMeleeWeave(), weaponOnCooldown,
+						target.horizontalDist(), shortbow)
 				: NORMAL_APPROACH_STOP_DIST;
 		boolean shouldMove = !steer.pathBlocked()
 				&& (target == null || target.horizontalDist() > stopDist || !target.lineOfSight());
@@ -605,7 +628,9 @@ public final class ZealotController {
 	}
 
 	/**
-	 * Handles Slot 1 weapon right-click holds and Special Zealot left-click melee hits.
+	 * Handles weapon combat for both modes:
+	 *   - Death Bow / Shortbow: vanilla left-click instant arrow firing with distance-scaled hitbox aim tolerances.
+	 *   - Ability (FoT): humanized short right-click holds + Special Zealot / Melee Weave left-clicks.
 	 * Returns {@code true} if an attack action fired on this tick (skips warp start for this tick).
 	 */
 	private boolean handleWeaponCombat(Minecraft mc, LocalPlayer player, Candidate target, Selection sel,
@@ -613,6 +638,9 @@ public final class ZealotController {
 		if (target == null || !holdingWeapon) {
 			input.setUseHeld(mc, false);
 			return false;
+		}
+		if (effectiveShortbowMode) {
+			return handleShortbowCombat(mc, player, target, sel, shootable, now);
 		}
 		double targetAngErr = Math.hypot(
 				Math.abs(RotationMath.yawDelta(target.yaw(), player.getYRot())),
@@ -634,9 +662,12 @@ public final class ZealotController {
 				// Guarantee >= 220 ms hold after readyAt so vanilla's 4-tick repeat always fires post-cooldown.
 				useHoldUntilMs = Math.max(useHoldUntilMs, now + 220L + random.nextInt(140));
 				lastCastMs = now;
+				if (firstCastOnTargetMs < 0L) {
+					firstCastOnTargetMs = now;
+				}
 				nextPreHoldLeadMs = rollPreHoldLeadMs();
 				castsOnCurrentTarget++;
-				snapshotPendingTargets(target, sel, now);
+				snapshotPendingTargets(target, sel, now, false);
 				stats.recordCast();
 				MacroLogger.get().detail(String.format(Locale.ROOT,
 						"ZEALOT_CAST id=%d dist=%.1f cluster=%d err=%.1f hp=%d",
@@ -678,10 +709,66 @@ public final class ZealotController {
 		return false;
 	}
 
-	private void snapshotPendingTargets(Candidate target, Selection sel, long now) {
-		pendingCastTargets.clear();
+	/**
+	 * Left-click Shortbow (Death Bow) combat: NEVER holds right-click (avoids vanilla bow draw slowdown),
+	 * fires instant arrows on {@code keyAttack} click with distance-scaled Enderman hitbox tolerances.
+	 */
+	private boolean handleShortbowCombat(Minecraft mc, LocalPlayer player, Candidate target, Selection sel,
+			boolean shootable, long now) {
+		input.setUseHeld(mc, false);
+		if (now < nextBowShotReadyMs) {
+			return false;
+		}
+		double yawErr = Math.abs(RotationMath.yawDelta(target.yaw(), player.getYRot()));
+		double pitchErr = Math.abs(target.pitch() - player.getXRot());
+		double yawTol = ZealotBallistics.bowYawToleranceDeg(target.horizontalDist(), settings.getAimToleranceDeg());
+		double pitchTol = ZealotBallistics.bowPitchToleranceDeg(target.horizontalDist(), settings.getAimToleranceDeg());
+
+		boolean crosshairOnZealot = isCrosshairOnZealot(mc, target, sel);
+		boolean aligned = shootable && yawErr <= yawTol && pitchErr <= pitchTol;
+		if (!aligned && !crosshairOnZealot) {
+			return false;
+		}
+
+		queuedAttackClick = true;
+		lastCastMs = now;
+		if (firstCastOnTargetMs < 0L) {
+			firstCastOnTargetMs = now;
+		}
+		// Humanized shortbow fire cadence matching replay (~250..300 ms around 250 ms server cooldown)
+		long baseCd = Math.max(150L, lastWeaponCooldownMs);
+		long jitter = -15L + random.nextInt(71); // -15..+55 ms
+		nextBowShotReadyMs = now + Math.max(170L, baseCd + jitter);
+		castsOnCurrentTarget++;
+		snapshotPendingTargets(target, sel, now, true);
+		stats.recordCast();
+		MacroLogger.get().detail(String.format(Locale.ROOT,
+				"ZEALOT_BOW_SHOT id=%d dist=%.1f cluster=%d yerr=%.1f perr=%.1f hp=%d",
+				target.entityId(), target.distance(), target.clusterSize(), yawErr, pitchErr, target.currentHp()));
+		return true;
+	}
+
+	private static boolean isCrosshairOnZealot(Minecraft mc, Candidate target, Selection sel) {
+		Entity picked = mc.crosshairPickEntity;
+		if (picked == null || !picked.isAlive()) return false;
+		if (picked.getId() == target.entityId()) return true;
+		for (Candidate other : sel.evaluated()) {
+			if (other.entityId() == picked.getId()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void snapshotPendingTargets(Candidate target, Selection sel, long now, boolean shortbow) {
+		if (!shortbow || pendingCastTargets.size() > 36) {
+			pendingCastTargets.clear();
+		}
 		pendingCastTargets.put(target.entityId(), new PendingTarget(target.x(), target.y(), target.z()));
-		double trackRadiusSq = Math.pow(settings.getClusterRadius() + 2.0, 2.0);
+		double radius = shortbow
+				? Math.max(settings.getClusterRadius() + 8.0, 18.0)
+				: settings.getClusterRadius() + 2.0;
+		double trackRadiusSq = radius * radius;
 		for (Candidate other : sel.evaluated()) {
 			if (other.entityId() == target.entityId()) continue;
 			double dx = other.x() - target.x();
@@ -700,6 +787,7 @@ public final class ZealotController {
 			pendingCastTargets.clear();
 			return;
 		}
+		double maxConfirmDist = effectiveShortbowMode ? BOW_KILL_CONFIRM_MAX_DIST : KILL_CONFIRM_MAX_DIST;
 		for (Iterator<Map.Entry<Integer, PendingTarget>> it = pendingCastTargets.entrySet().iterator(); it.hasNext(); ) {
 			Map.Entry<Integer, PendingTarget> entry = it.next();
 			Entity e = mc.level.getEntity(entry.getKey());
@@ -713,7 +801,7 @@ public final class ZealotController {
 				// Only count entity removal as a kill when well inside server tracking range (not AOTE unload).
 				PendingTarget p = entry.getValue();
 				double d = Math.hypot(p.x() - player.getX(), p.z() - player.getZ());
-				if (d <= KILL_CONFIRM_MAX_DIST) {
+				if (d <= maxConfirmDist) {
 					stats.recordKill();
 				}
 				it.remove();
@@ -722,9 +810,9 @@ public final class ZealotController {
 	}
 
 	/** Updates target tracking; returns {@code true} if the target was just abandoned and needs re-selection. */
-	private boolean updateTargetHealthAndTimeout(Candidate target, long now) {
+	private boolean updateTargetHealthAndTimeout(Candidate target, double activeRange, boolean shortbow, long now) {
 		if (target.entityId() != targetId) {
-			acquireTarget(target, now);
+			acquireTarget(target, activeRange, now);
 			return false;
 		}
 		if (target.hasHp()) {
@@ -734,10 +822,11 @@ public final class ZealotController {
 				targetDamaged = true;
 			}
 		}
-		if (targetInRangeAtMs < 0 && target.lineOfSight() && target.distance() <= settings.getWeaponRange()) {
+		if (targetInRangeAtMs < 0 && target.lineOfSight() && target.distance() <= activeRange) {
 			targetInRangeAtMs = now;
 		}
-		if (shouldAbandonUnkillable(target.type(), castsOnCurrentTarget, targetDamaged, now, lastCastMs)) {
+		if (shouldAbandonUnkillable(target.type(), castsOnCurrentTarget, targetDamaged, shortbow,
+				now, firstCastOnTargetMs, lastCastMs)) {
 			selector.ignore(target.entityId(), now, UNKILLABLE_IGNORE_MS);
 			MacroLogger.get().detail("ZEALOT_TARGET_UNKILLABLE id=" + target.entityId()
 					+ " casts=" + castsOnCurrentTarget + " hp=" + target.currentHp());
@@ -761,10 +850,11 @@ public final class ZealotController {
 		return false;
 	}
 
-	private void acquireTarget(Candidate target, long now) {
+	private void acquireTarget(Candidate target, double activeRange, long now) {
 		targetId = target.entityId();
 		targetAcquiredAtMs = now;
-		targetInRangeAtMs = (target.lineOfSight() && target.distance() <= settings.getWeaponRange()) ? now : -1L;
+		targetInRangeAtMs = (target.lineOfSight() && target.distance() <= activeRange) ? now : -1L;
+		firstCastOnTargetMs = -1L;
 		targetInitialHp = target.hasHp() ? target.currentHp() : -1;
 		targetDamaged = false;
 		castsOnCurrentTarget = 0;
@@ -773,6 +863,7 @@ public final class ZealotController {
 	private void resetTargetTracking() {
 		targetId = -1;
 		targetInRangeAtMs = -1L;
+		firstCastOnTargetMs = -1L;
 		targetInitialHp = -1;
 		targetDamaged = false;
 		castsOnCurrentTarget = 0;
@@ -838,8 +929,10 @@ public final class ZealotController {
 
 		double dist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
 		boolean holdingWarp = player.getInventory().getSelectedSlot() == warpSlotIdx;
+		boolean alreadyBowShootable = effectiveShortbowMode && target != null
+				&& target.lineOfSight() && target.distance() <= activeWeaponRange();
 		// Re-validate full 7.2 m body-sweep corridor from current position before EVERY click!
-		WarpPreview liveWarp = dist >= settings.getWeaponRange() * 0.72
+		WarpPreview liveWarp = !alreadyBowShootable && dist >= activeWeaponRange() * 0.72
 				? ZealotPathfinder.validateWarpCorridor(mc.level, player, player.getEyePosition(),
 						player.getYRot(), player.getXRot(), goalX, goalZ)
 				: null;
@@ -1058,18 +1151,33 @@ public final class ZealotController {
 		if (refreshPeriodic || weapon != cachedWeaponStack) {
 			cachedWeaponStack = weapon;
 			cachedWeaponInfo = WeaponLoreParser.readItem(weapon);
+			cachedWeaponShortbow = WeaponLoreParser.isShortbow(weapon);
 		}
 		if (refreshPeriodic || warp != cachedWarpStack) {
 			cachedWarpStack = warp;
 			cachedWarpInfo = WeaponLoreParser.readItem(warp);
 		}
+		effectiveShortbowMode = resolveShortbowMode(settings.getWeaponMode(), cachedWeaponShortbow);
 		long override = settings.getWeaponCooldownOverrideMs();
-		lastWeaponCooldownMs = override > 0
-				? override
-				: (cachedWeaponInfo.cooldownMs() > 0 ? cachedWeaponInfo.cooldownMs()
-						: WeaponLoreParser.DEFAULT_WEAPON_COOLDOWN_MS);
-		weaponManaCost = cachedWeaponInfo.manaCost();
+		if (override > 0) {
+			lastWeaponCooldownMs = override;
+		} else if (effectiveShortbowMode) {
+			lastWeaponCooldownMs = cachedWeaponInfo.cooldownMs() > 0
+					? cachedWeaponInfo.cooldownMs()
+					: WeaponLoreParser.DEFAULT_SHORTBOW_COOLDOWN_MS;
+		} else {
+			lastWeaponCooldownMs = cachedWeaponInfo.cooldownMs() > 0
+					? cachedWeaponInfo.cooldownMs()
+					: WeaponLoreParser.DEFAULT_WEAPON_COOLDOWN_MS;
+		}
+		weaponManaCost = effectiveShortbowMode ? 0 : cachedWeaponInfo.manaCost();
 		warpManaCost = cachedWarpInfo.manaCost();
+	}
+
+	static boolean resolveShortbowMode(ZealotWeaponMode configured, boolean itemIsShortbow) {
+		if (configured == ZealotWeaponMode.DEATH_BOW) return true;
+		if (configured == ZealotWeaponMode.ABILITY) return false;
+		return itemIsShortbow;
 	}
 
 	private boolean hasFreshMana(long now) {
@@ -1129,18 +1237,35 @@ public final class ZealotController {
 
 	static boolean shouldAbandonUnkillable(ZealotType type, int castsOnTarget, boolean damaged,
 			long nowMs, long lastCastMs) {
+		return shouldAbandonUnkillable(type, castsOnTarget, damaged, false, nowMs, lastCastMs, lastCastMs);
+	}
+
+	static boolean shouldAbandonUnkillable(ZealotType type, int castsOnTarget, boolean damaged,
+			boolean shortbowMode, long nowMs, long firstCastMs, long lastCastMs) {
 		if (type == null || type == ZealotType.SPECIAL || damaged) {
 			return false;
+		}
+		if (shortbowMode) {
+			return castsOnTarget >= MAX_UNDAMAGED_SHOTS_SHORTBOW
+					&& firstCastMs > 0L && (nowMs - firstCastMs) >= UNKILLABLE_SHORTBOW_WINDOW_MS;
 		}
 		return castsOnTarget >= MAX_UNDAMAGED_CASTS_NORMAL
 				&& (nowMs - lastCastMs) >= UNKILLABLE_CAST_SETTLE_MS;
 	}
 
 	static double approachStopDistance(ZealotType type) {
-		return approachStopDistance(type, false, false, 10.0);
+		return approachStopDistance(type, false, false, 10.0, false);
 	}
 
 	static double approachStopDistance(ZealotType type, boolean meleeWeave, boolean onCooldown, double horizDist) {
+		return approachStopDistance(type, meleeWeave, onCooldown, horizDist, false);
+	}
+
+	static double approachStopDistance(ZealotType type, boolean meleeWeave, boolean onCooldown,
+			double horizDist, boolean shortbowMode) {
+		if (shortbowMode) {
+			return type == ZealotType.SPECIAL ? SPECIAL_BOW_STOP_DIST : BOW_APPROACH_STOP_DIST;
+		}
 		if (type == ZealotType.SPECIAL) {
 			return SPECIAL_MELEE_STOP_DIST;
 		}

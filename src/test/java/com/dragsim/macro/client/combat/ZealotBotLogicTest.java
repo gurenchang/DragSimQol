@@ -417,4 +417,77 @@ class ZealotBotLogicTest {
 		assertTrue(s2.finished());
 		assertFalse(shallow.isActive());
 	}
+
+	@Test
+	void deathBowDetectionAndWeaponModeResolution() {
+		assertTrue(WeaponLoreParser.isShortbow("§6Spiritual Death Bow",
+				List.of("§7Arrows bounce to up to §a8 §7nearby enemies", "Shortbow: Instantly shoots!"), true));
+		assertTrue(WeaponLoreParser.isShortbow("Juju Shortbow", List.of(), true));
+		assertFalse(WeaponLoreParser.isShortbow("§6Flower of Truth",
+				List.of("§6Ability: Bloom §e§lRIGHT CLICK", "§8Cooldown: §a1s"), false));
+		assertFalse(WeaponLoreParser.isShortbow("§6Runaan's Bow",
+				List.of("§7Fully drawn shots fire 3 arrows!"), true));
+
+		assertTrue(ZealotController.resolveShortbowMode(ZealotWeaponMode.AUTO, true));
+		assertFalse(ZealotController.resolveShortbowMode(ZealotWeaponMode.AUTO, false));
+		assertTrue(ZealotController.resolveShortbowMode(ZealotWeaponMode.DEATH_BOW, false));
+		assertFalse(ZealotController.resolveShortbowMode(ZealotWeaponMode.ABILITY, true));
+
+		assertEquals(ZealotWeaponMode.DEATH_BOW, ZealotWeaponMode.fromConfig("deathbow"));
+		assertEquals(ZealotWeaponMode.DEATH_BOW, ZealotWeaponMode.fromLabel("Death Bow"));
+		assertEquals(ZealotWeaponMode.ABILITY, ZealotWeaponMode.fromConfig("fot"));
+		assertEquals(ZealotWeaponMode.AUTO, ZealotWeaponMode.fromConfig("unknown"));
+	}
+
+	@Test
+	void arrowBallisticsCompensatesGravityLeadsMovingTargetAndScalesTolerance() {
+		// Flat shots at 10 m, 20 m, 30 m must aim increasingly upward (negative pitch) and hit within 0.05 m
+		ZealotBallistics.AimSolution s10 = ZealotBallistics.solveArrowAim(0, 1.62, 0, 0, 1.62, 10.0, 0, 0);
+		ZealotBallistics.AimSolution s20 = ZealotBallistics.solveArrowAim(0, 1.62, 0, 0, 1.62, 20.0, 0, 0);
+		ZealotBallistics.AimSolution s30 = ZealotBallistics.solveArrowAim(0, 1.62, 0, 0, 1.62, 30.0, 0, 0);
+		assertTrue(s10.pitchDeg() < -1.0 && s20.pitchDeg() < s10.pitchDeg() && s30.pitchDeg() < s20.pitchDeg(),
+				"gravity drop pitch compensation must grow with distance: " + s10.pitchDeg() + ", " + s20.pitchDeg() + ", " + s30.pitchDeg());
+		assertEquals(0.0, ZealotBallistics.simulateToHoriz(Math.toRadians(-s30.pitchDeg()), 30.0)[0], 0.05,
+				"simulated arrow must hit exact target height at 30 m");
+
+		// Moving target laterally (+X) at 20 m -> predicted leadX shifts ahead of current X
+		ZealotBallistics.AimSolution lead = ZealotBallistics.solveArrowAim(0, 1.62, 0, 0, 1.62, 20.0, 0.25, 0.0);
+		assertTrue(lead.leadX() > 1.0 && lead.leadX() < 2.2, "expected lateral lead ~1.3m, got " + lead.leadX());
+
+		// Distance-scaled hitbox tolerances tighten with range, with pitch taller than yaw for 2.9m Endermen
+		double yawClose = ZealotBallistics.bowYawToleranceDeg(8.0, 7.0);
+		double yawFar = ZealotBallistics.bowYawToleranceDeg(30.0, 7.0);
+		double pitchFar = ZealotBallistics.bowPitchToleranceDeg(30.0, 7.0);
+		assertTrue(yawFar < yawClose && yawFar <= 2.2, "far yaw tolerance must tighten: " + yawFar);
+		assertTrue(pitchFar > yawFar, "Enderman pitch tolerance must exceed yaw tolerance");
+	}
+
+	@Test
+	void deathBowSelectorPrioritizesDenseEightBounceClustersAndShortbowCombatRules() {
+		ZealotTargetSelector sel = new ZealotTargetSelector();
+		// Closer pair (2 mobs at 12m) vs dense 6-mob Bruiser pack at 22m
+		Candidate pair1 = cand(1, ZealotType.BRUISER, -12.0, 0.0, 12.0, 90.0, true);
+		Candidate pair2 = cand(2, ZealotType.BRUISER, -13.0, 2.0, 13.2, 90.0, true);
+		Candidate pack1 = cand(10, ZealotType.BRUISER, 22.0, 0.0, 22.0, -90.0, true);
+		Candidate pack2 = cand(11, ZealotType.BRUISER, 23.0, 2.0, 23.1, -90.0, true);
+		Candidate pack3 = cand(12, ZealotType.BRUISER, 21.0, -2.0, 21.1, -90.0, true);
+		Candidate pack4 = cand(13, ZealotType.BRUISER, 24.0, -1.0, 24.0, -90.0, true);
+		Candidate pack5 = cand(14, ZealotType.BRUISER, 22.5, 3.0, 22.7, -90.0, true);
+		Candidate pack6 = cand(15, ZealotType.BRUISER, 20.5, 1.5, 20.6, -90.0, true);
+
+		Selection bowSel = sel.select(
+				List.of(pair1, pair2, pack1, pack2, pack3, pack4, pack5, pack6),
+				0.0, -1, 32.0, 10.5, ZealotTargetSelector.DEATH_BOW_MAX_BOUNCE_CLUSTER, 1_000L);
+		assertNotNull(bowSel.target());
+		assertTrue(bowSel.target().entityId() >= 10, "Death Bow must prefer 6-mob pack at 22m over 2-mob pair at 12m");
+		assertEquals(6, bowSel.target().clusterSize());
+
+		// Approach stop distances & shortbow unkillable thresholds
+		assertEquals(14.0, ZealotController.approachStopDistance(ZealotType.BRUISER, true, true, 5.0, true), 1e-6);
+		assertEquals(6.0, ZealotController.approachStopDistance(ZealotType.SPECIAL, false, false, 10.0, true), 1e-6);
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 3, false, true, 2_500L, 1_000L, 2_200L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 5, false, true, 2_000L, 1_000L, 1_900L));
+		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 5, false, true, 2_500L, 1_000L, 2_300L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.SPECIAL, 10, false, true, 5_000L, 1_000L, 4_800L));
+	}
 }

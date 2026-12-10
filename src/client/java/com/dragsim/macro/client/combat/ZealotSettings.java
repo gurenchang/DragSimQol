@@ -33,8 +33,11 @@ public final class ZealotSettings {
 	public static final double MAX_Y_DIFF = 30.0;
 	public static final double DEFAULT_MAX_Y_DIFF = 12.0;
 	public static final double MIN_WEAPON_RANGE = 8.0;
-	public static final double MAX_WEAPON_RANGE = 30.0;
+	public static final double MAX_WEAPON_RANGE = 45.0;
 	public static final double DEFAULT_WEAPON_RANGE = 19.0;
+	public static final double MIN_BOW_RANGE = 12.0;
+	public static final double MAX_BOW_RANGE = 48.0;
+	public static final double DEFAULT_BOW_RANGE = 32.0;
 	public static final long MIN_COOLDOWN_OVERRIDE_MS = 0L;
 	public static final long MAX_COOLDOWN_OVERRIDE_MS = 3000L;
 	public static final double MIN_CLUSTER_RADIUS = 3.0;
@@ -65,10 +68,12 @@ public final class ZealotSettings {
 	private double scanRange = DEFAULT_SCAN_RANGE;
 	private double maxYDiff = DEFAULT_MAX_Y_DIFF;
 
-	// Main right-click weapon (default Slot 1)
+	// Main weapon (default Slot 1; supports Right-Click Ability like FoT and Left-Click Shortbow like Death Bow)
+	private ZealotWeaponMode weaponMode = ZealotWeaponMode.AUTO;
 	private int weaponSlot = 1;
 	private double weaponRange = DEFAULT_WEAPON_RANGE;
-	/** 0 = read cooldown from Slot 1 item lore automatically (fallback 1000 ms). */
+	private double bowRange = DEFAULT_BOW_RANGE;
+	/** 0 = read cooldown from item lore automatically (FoT fallback 1000 ms, Death Bow fallback 250 ms). */
 	private long weaponCooldownOverrideMs = 0L;
 	private double clusterRadius = DEFAULT_CLUSTER_RADIUS;
 	private double aimToleranceDeg = DEFAULT_AIM_TOLERANCE_DEG;
@@ -110,8 +115,10 @@ public final class ZealotSettings {
 	public boolean isTargetSpecialZealot() { return targetSpecialZealot; }
 	public double getScanRange() { return scanRange; }
 	public double getMaxYDiff() { return maxYDiff; }
+	public ZealotWeaponMode getWeaponMode() { return weaponMode; }
 	public int getWeaponSlot() { return weaponSlot; }
 	public double getWeaponRange() { return weaponRange; }
+	public double getBowRange() { return bowRange; }
 	public long getWeaponCooldownOverrideMs() { return weaponCooldownOverrideMs; }
 	public double getClusterRadius() { return clusterRadius; }
 	public double getAimToleranceDeg() { return aimToleranceDeg; }
@@ -166,6 +173,12 @@ public final class ZealotSettings {
 		return persist(() -> maxYDiff = clamped, () -> maxYDiff = prev);
 	}
 
+	public boolean setWeaponMode(ZealotWeaponMode v) {
+		ZealotWeaponMode next = v != null ? v : ZealotWeaponMode.AUTO;
+		ZealotWeaponMode prev = weaponMode;
+		return persist(() -> weaponMode = next, () -> weaponMode = prev);
+	}
+
 	public boolean setWeaponSlot(int v) {
 		int clamped = clampInt(v, MIN_SLOT, MAX_SLOT);
 		int prev = weaponSlot;
@@ -176,6 +189,12 @@ public final class ZealotSettings {
 		double clamped = clampDouble(v, MIN_WEAPON_RANGE, MAX_WEAPON_RANGE, DEFAULT_WEAPON_RANGE);
 		double prev = weaponRange;
 		return persist(() -> weaponRange = clamped, () -> weaponRange = prev);
+	}
+
+	public boolean setBowRange(double v) {
+		double clamped = clampDouble(v, MIN_BOW_RANGE, MAX_BOW_RANGE, DEFAULT_BOW_RANGE);
+		double prev = bowRange;
+		return persist(() -> bowRange = clamped, () -> bowRange = prev);
 	}
 
 	public boolean setWeaponCooldownOverrideMs(long v) {
@@ -299,8 +318,10 @@ public final class ZealotSettings {
 		targetSpecialZealot = readBool(o, "targetSpecialZealot", true);
 		scanRange = clampDouble(readDouble(o, "scanRange", DEFAULT_SCAN_RANGE), MIN_SCAN_RANGE, MAX_SCAN_RANGE, DEFAULT_SCAN_RANGE);
 		maxYDiff = clampDouble(readDouble(o, "maxYDiff", DEFAULT_MAX_Y_DIFF), MIN_Y_DIFF, MAX_Y_DIFF, DEFAULT_MAX_Y_DIFF);
+		weaponMode = ZealotWeaponMode.fromConfig(readString(o, "weaponMode", ZealotWeaponMode.AUTO.name()));
 		weaponSlot = clampInt(readInt(o, "weaponSlot", 1), MIN_SLOT, MAX_SLOT);
 		weaponRange = clampDouble(readDouble(o, "weaponRange", DEFAULT_WEAPON_RANGE), MIN_WEAPON_RANGE, MAX_WEAPON_RANGE, DEFAULT_WEAPON_RANGE);
+		bowRange = clampDouble(readDouble(o, "bowRange", DEFAULT_BOW_RANGE), MIN_BOW_RANGE, MAX_BOW_RANGE, DEFAULT_BOW_RANGE);
 		weaponCooldownOverrideMs = Math.max(MIN_COOLDOWN_OVERRIDE_MS,
 				Math.min(MAX_COOLDOWN_OVERRIDE_MS, readLong(o, "weaponCooldownOverrideMs", 0L)));
 		clusterRadius = clampDouble(readDouble(o, "clusterRadius", DEFAULT_CLUSTER_RADIUS), MIN_CLUSTER_RADIUS, MAX_CLUSTER_RADIUS, DEFAULT_CLUSTER_RADIUS);
@@ -337,8 +358,10 @@ public final class ZealotSettings {
 		o.addProperty("targetSpecialZealot", targetSpecialZealot);
 		o.addProperty("scanRange", scanRange);
 		o.addProperty("maxYDiff", maxYDiff);
+		o.addProperty("weaponMode", weaponMode.name());
 		o.addProperty("weaponSlot", weaponSlot);
 		o.addProperty("weaponRange", weaponRange);
+		o.addProperty("bowRange", bowRange);
 		o.addProperty("weaponCooldownOverrideMs", weaponCooldownOverrideMs);
 		o.addProperty("clusterRadius", clusterRadius);
 		o.addProperty("aimToleranceDeg", aimToleranceDeg);
@@ -355,6 +378,11 @@ public final class ZealotSettings {
 		o.addProperty("hudEnabled", hudEnabled);
 		o.addProperty("showPathVisualizer", showPathVisualizer);
 		return AtomicJsonFile.GSON.toJson(o);
+	}
+
+	private static String readString(JsonObject o, String key, String fallback) {
+		JsonElement el = o.get(key);
+		return el != null && el.isJsonPrimitive() && el.getAsJsonPrimitive().isString() ? el.getAsString() : fallback;
 	}
 
 	private static boolean readBool(JsonObject o, String key, boolean fallback) {

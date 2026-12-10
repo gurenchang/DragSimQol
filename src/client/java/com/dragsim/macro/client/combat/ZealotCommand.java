@@ -34,6 +34,31 @@ public final class ZealotCommand {
 							sendStatus(ctx.getSource(), bot);
 							return Command.SINGLE_SUCCESS;
 						}))
+						.then(ClientCommands.literal("mode")
+								.then(ClientCommands.literal("auto").executes(ctx -> {
+									saveFeedback(ctx.getSource(), bot.getSettings().setWeaponMode(ZealotWeaponMode.AUTO),
+											"Weapon mode = Auto");
+									return Command.SINGLE_SUCCESS;
+								}))
+								.then(ClientCommands.literal("ability").executes(ctx -> {
+									saveFeedback(ctx.getSource(), bot.getSettings().setWeaponMode(ZealotWeaponMode.ABILITY),
+											"Weapon mode = Ability (FoT)");
+									return Command.SINGLE_SUCCESS;
+								}))
+								.then(ClientCommands.literal("deathbow").executes(ctx -> {
+									saveFeedback(ctx.getSource(), bot.getSettings().setWeaponMode(ZealotWeaponMode.DEATH_BOW),
+											"Weapon mode = Death Bow");
+									return Command.SINGLE_SUCCESS;
+								})))
+						.then(ClientCommands.literal("bowrange")
+								.then(ClientCommands.argument("blocks", DoubleArgumentType.doubleArg(
+												ZealotSettings.MIN_BOW_RANGE, ZealotSettings.MAX_BOW_RANGE))
+										.executes(ctx -> {
+											double range = DoubleArgumentType.getDouble(ctx, "blocks");
+											saveFeedback(ctx.getSource(), bot.getSettings().setBowRange(range),
+													String.format(Locale.ROOT, "Bow range = %.1fm", range));
+											return Command.SINGLE_SUCCESS;
+										})))
 						.then(ClientCommands.literal("slot")
 								.then(ClientCommands.argument("slot", IntegerArgumentType.integer(1, 9))
 										.executes(ctx -> {
@@ -118,11 +143,12 @@ public final class ZealotCommand {
 	private static void sendStatus(FabricClientCommandSource source, ZealotController bot) {
 		ZealotSettings s = bot.getSettings();
 		ZealotStats st = bot.getStats();
+		String activeMode = bot.isShortbowActive() ? "Death Bow" : "Ability";
 		CommandFeedback.send(source, String.format(Locale.ROOT,
-				"[DragSim] Zealot Bot %s — state=%s slot=%d warp=%s(slot %d) range=%.0fm kills=%d eyes=%d",
-				bot.isActive() ? "ON" : "OFF", bot.getState(), s.getWeaponSlot(),
-				s.isAutoWarp() ? "ON" : "OFF", s.getWarpSlot(), s.getScanRange(),
-				st.kills(), st.eyes()));
+				"[DragSim] Zealot Bot %s — state=%s mode=%s(%s) slot=%d warp=%s(slot %d) range=%.0fm kills=%d eyes=%d",
+				bot.isActive() ? "ON" : "OFF", bot.getState(), activeMode, s.getWeaponMode().label(),
+				s.getWeaponSlot(), s.isAutoWarp() ? "ON" : "OFF", s.getWarpSlot(),
+				bot.activeWeaponRange(), st.kills(), st.eyes()));
 	}
 
 	private static void saveFeedback(FabricClientCommandSource source, boolean saved, String okMessage) {

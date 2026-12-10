@@ -59,10 +59,11 @@ public final class ZealotHud implements HudElement {
 				GuiPaint.mulAlpha(GuiTheme.BORDER, alpha));
 
 		int rowY = Y + PAD_Y;
-		// Header: State + elapsed duration
+		// Header: Mode + State
+		String title = bot.isShortbowActive() ? "Zealot · Bow" : "Zealot";
 		String stateText = bot.isActive() ? bot.getState().name() : "STOPPED";
 		int stateColor = bot.isActive() ? GuiTheme.ACCENT_BRIGHT : GuiTheme.WARNING;
-		g.text(font, UiFont.text("Zealot"), X + PAD_X, rowY,
+		g.text(font, UiFont.text(title), X + PAD_X, rowY,
 				GuiPaint.withAlpha(GuiTheme.TEXT_PRIMARY, Math.round(255 * alpha)), false);
 		Component stateComp = UiFont.small(stateText);
 		g.text(font, stateComp, X + WIDTH - PAD_X - font.width(stateComp), rowY + 1,
@@ -81,9 +82,10 @@ public final class ZealotHud implements HudElement {
 				GuiPaint.withAlpha(GuiTheme.ACCENT_BRIGHT, Math.round(255 * alpha)), false);
 		rowY += UiFont.BODY_H + 4;
 
-		// Secondary row: duration + warps
+		// Secondary row: duration + casts/shots + warps
+		String shotUnit = bot.isShortbowActive() ? " shots" : " casts";
 		String subLeft = ZealotStats.duration(stats.elapsedMs(now))
-				+ " · " + stats.casts() + " casts · " + stats.warps() + " tp";
+				+ " · " + stats.casts() + shotUnit + " · " + stats.warps() + " tp";
 		g.text(font, UiFont.small(subLeft), X + PAD_X, rowY,
 				GuiPaint.withAlpha(GuiTheme.TEXT_SECONDARY, Math.round(255 * alpha)), false);
 		rowY += UiFont.SMALL_H + 4;

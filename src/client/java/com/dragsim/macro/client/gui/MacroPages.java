@@ -2,6 +2,7 @@ package com.dragsim.macro.client.gui;
 
 import com.dragsim.macro.client.combat.ZealotController;
 import com.dragsim.macro.client.combat.ZealotSettings;
+import com.dragsim.macro.client.combat.ZealotWeaponMode;
 import com.dragsim.macro.client.core.MacroConfig;
 import com.dragsim.macro.client.gui.GuiWidgets.ButtonSetting;
 import com.dragsim.macro.client.gui.GuiWidgets.InfoSetting;
@@ -227,9 +228,11 @@ final class MacroPages {
 	void buildZealot(Minecraft mc, List<Setting> s) {
 		ZealotController bot = ctx.zealotController;
 		ZealotSettings settings = bot.getSettings();
-		s.add(new PageActionSetting("Zealot Bot", "Farm Zealots with Slot 1 ability + Slot 2 teleport",
+		s.add(new PageActionSetting("Zealot Bot", "Farm Zealots with Ability (FoT) or Death Bow + AOTE teleport",
 				GuiPaint.Icon.SWORD, bot::isActive,
-				() -> bot.isActive() ? bot.getState().name() : GuiPageContext.stopped(bot.getStopReason()),
+				() -> bot.isActive()
+						? bot.getState().name() + (bot.isShortbowActive() ? " · Bow" : "")
+						: GuiPageContext.stopped(bot.getStopReason()),
 				() -> ctx.keyName("key.dragsimmacro.macro_toggle"),
 				() -> { ctx.prepareMacroStart(); bot.start(mc); },
 				() -> bot.stop(mc, "GUI_STOP")));
@@ -247,32 +250,54 @@ final class MacroPages {
 				v -> String.format(Locale.ROOT, "%.0fm", v)));
 
 		s.add(ctx.header("Main weapon"));
-		s.add(ctx.checkedSlider("Weapon Slot", "Hotbar slot of the right-click main weapon (e.g. Flower of Truth)",
+		s.add(ctx.dropdown("Weapon Mode",
+				"Auto detects Death Bow / Shortbow from Weapon Slot; Death Bow fires instant left-click arrows with ballistics",
+				new String[]{
+						ZealotWeaponMode.AUTO.label(),
+						ZealotWeaponMode.ABILITY.label(),
+						ZealotWeaponMode.DEATH_BOW.label()
+				},
+				() -> settings.getWeaponMode().label(),
+				v -> {
+					ctx.saveResult(settings.setWeaponMode(ZealotWeaponMode.fromLabel(v)), "weapon mode");
+					ctx.rebuildActive();
+				}));
+		s.add(ctx.checkedSlider("Weapon Slot", "Hotbar slot of your main weapon (e.g. Flower of Truth or Death Bow)",
 				"weapon slot", ZealotSettings.MIN_SLOT, ZealotSettings.MAX_SLOT, 1,
 				() -> (double) settings.getWeaponSlot(),
 				v -> settings.setWeaponSlot((int) Math.round(v)),
 				v -> String.format(Locale.ROOT, "Slot %.0f", v)));
-		s.add(ctx.checkedSlider("Weapon Range", "Maximum cast distance (Flower of Truth ~19m)",
-				"weapon range", ZealotSettings.MIN_WEAPON_RANGE, ZealotSettings.MAX_WEAPON_RANGE, 0.5,
-				settings::getWeaponRange, settings::setWeaponRange,
-				v -> String.format(Locale.ROOT, "%.1fm", v)));
+		if (settings.getWeaponMode() != ZealotWeaponMode.DEATH_BOW) {
+			s.add(ctx.checkedSlider("Weapon Range", "Maximum ability cast distance (Flower of Truth ~19m)",
+					"weapon range", ZealotSettings.MIN_WEAPON_RANGE, ZealotSettings.MAX_WEAPON_RANGE, 0.5,
+					settings::getWeaponRange, settings::setWeaponRange,
+					v -> String.format(Locale.ROOT, "%.1fm", v)));
+		}
+		if (settings.getWeaponMode() != ZealotWeaponMode.ABILITY) {
+			s.add(ctx.checkedSlider("Bow Range", "Maximum Death Bow / Shortbow snipe distance (~32m recommended)",
+					"bow range", ZealotSettings.MIN_BOW_RANGE, ZealotSettings.MAX_BOW_RANGE, 1.0,
+					settings::getBowRange, settings::setBowRange,
+					v -> String.format(Locale.ROOT, "%.0fm", v)));
+		}
 		s.add(ctx.checkedSlider("Cooldown Override",
-				"0ms = read Cooldown automatically from item lore (fallback 1000ms)", "cooldown override",
+				"0ms = automatic (Ability lore ~1000ms, Death Bow ~250ms)", "cooldown override",
 				ZealotSettings.MIN_COOLDOWN_OVERRIDE_MS, ZealotSettings.MAX_COOLDOWN_OVERRIDE_MS, 50,
 				() -> (double) settings.getWeaponCooldownOverrideMs(),
 				v -> settings.setWeaponCooldownOverrideMs(Math.round(v)),
-				v -> v <= 0.5 ? "Auto (lore)" : String.format(Locale.ROOT, "%.0fms", v)));
+				v -> v <= 0.5 ? "Auto" : String.format(Locale.ROOT, "%.0fms", v)));
 		s.add(ctx.checkedSlider("Cluster Radius", "Neighbor distance counted for bounce multi-kills",
 				"cluster radius", ZealotSettings.MIN_CLUSTER_RADIUS, ZealotSettings.MAX_CLUSTER_RADIUS, 0.5,
 				settings::getClusterRadius, settings::setClusterRadius,
 				v -> String.format(Locale.ROOT, "%.1fm", v)));
-		s.add(ctx.checkedSlider("Aim Tolerance", "Allowed angular error before casting",
+		s.add(ctx.checkedSlider("Aim Tolerance", "Allowed angular error (Death Bow also scales tightly with distance)",
 				"aim tolerance", ZealotSettings.MIN_AIM_TOLERANCE_DEG, ZealotSettings.MAX_AIM_TOLERANCE_DEG, 0.5,
 				settings::getAimToleranceDeg, settings::setAimToleranceDeg,
 				v -> String.format(Locale.ROOT, "%.1f°", v)));
-		s.add(ctx.checkedToggle("Melee Weave",
-				"Mix left-click melee hits into nearby Zealots/Bruisers during right-click cooldown",
-				settings::isMeleeWeave, settings::setMeleeWeave));
+		if (settings.getWeaponMode() != ZealotWeaponMode.DEATH_BOW) {
+			s.add(ctx.checkedToggle("Melee Weave",
+					"Mix left-click melee hits into nearby Zealots/Bruisers during right-click cooldown",
+					settings::isMeleeWeave, settings::setMeleeWeave));
+		}
 
 		s.add(ctx.header("Teleport sword"));
 		s.add(ctx.checkedToggleRebuild("Auto Warp",

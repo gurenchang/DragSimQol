@@ -15,8 +15,9 @@ import java.util.Map;
  * Pure logic — no Minecraft client dependencies.
  */
 public final class ZealotTargetSelector {
-	/** Flower of Truth hits up to 3 mobs per cast; extra neighbors beyond 3 add diminishing value. */
-	private static final int MAX_BOUNCE_CLUSTER = 3;
+	/** Flower of Truth hits up to 3 mobs per cast; Death Bow bounces to 8 extra enemies (9 total). */
+	static final int DEFAULT_MAX_BOUNCE_CLUSTER = 3;
+	static final int DEATH_BOW_MAX_BOUNCE_CLUSTER = 9;
 	/** Temporary ignore duration when a target cannot be killed or reached. */
 	static final long DEFAULT_IGNORE_MS = 3_000L;
 	/** Bonus keeping the current target so the bot doesn't oscillate between equal Zealots. */
@@ -43,10 +44,19 @@ public final class ZealotTargetSelector {
 
 	/**
 	 * Annotates every candidate with its cluster size (1 + neighbors within {@code clusterRadius})
-	 * and picks the best non-ignored target.
+	 * and picks the best non-ignored target (default 3-mob FoT bounce cap).
 	 */
 	public Selection select(List<Candidate> rawCandidates, double playerYaw, int currentTargetId,
 			double weaponRange, double clusterRadius, long nowMs) {
+		return select(rawCandidates, playerYaw, currentTargetId, weaponRange, clusterRadius,
+				DEFAULT_MAX_BOUNCE_CLUSTER, nowMs);
+	}
+
+	/**
+	 * Cluster-aware target selector supporting custom bounce caps (3 for FoT, 9 for Death Bow).
+	 */
+	public Selection select(List<Candidate> rawCandidates, double playerYaw, int currentTargetId,
+			double weaponRange, double clusterRadius, int maxBounceCluster, long nowMs) {
 		pruneIgnored(nowMs);
 		if (rawCandidates == null || rawCandidates.isEmpty()) {
 			return new Selection(null, List.of());
@@ -72,13 +82,14 @@ public final class ZealotTargetSelector {
 			enriched.add(a.withClusterSize(count));
 		}
 
+		int bounceCap = Math.max(1, maxBounceCluster);
 		Candidate best = null;
 		double bestScore = -Double.MAX_VALUE;
 		for (Candidate c : enriched) {
 			if (isIgnored(c.entityId(), nowMs)) {
 				continue;
 			}
-			double score = score(c, playerYaw, currentTargetId, weaponRange);
+			double score = score(c, playerYaw, currentTargetId, weaponRange, bounceCap);
 			if (score > bestScore) {
 				bestScore = score;
 				best = c;
@@ -87,14 +98,18 @@ public final class ZealotTargetSelector {
 		return new Selection(best, enriched);
 	}
 
+	static double score(Candidate c, double playerYaw, int currentTargetId, double weaponRange) {
+		return score(c, playerYaw, currentTargetId, weaponRange, DEFAULT_MAX_BOUNCE_CLUSTER);
+	}
+
 	/**
 	 * Higher score = better target.
 	 *   1. Special Zealots get highest priority.
 	 *   2. Targets inside weapon range with clear LOS beat out-of-range targets.
-	 *   3. Within shootable range, 2–3 mob clusters earn a large bounce bonus (maximizing kills/cast).
-	 *   4. Closer targets and targets near the current facing yaw are preferred to keep Nest flow smooth.
+	 *   3. Within shootable range, multi-mob clusters earn a large bounce bonus (3-cap for FoT, 9-cap for Death Bow).
+	 *   4. Closer targets and targets near the current facing yaw are preferred to keep Nest/Bruiser flow smooth.
 	 */
-	static double score(Candidate c, double playerYaw, int currentTargetId, double weaponRange) {
+	static double score(Candidate c, double playerYaw, int currentTargetId, double weaponRange, int maxBounceCluster) {
 		double s = 0.0;
 		if (c.type() == ZealotType.SPECIAL) {
 			s += 400.0;
@@ -105,12 +120,17 @@ public final class ZealotTargetSelector {
 		} else if (c.lineOfSight()) {
 			s += 30.0;
 		}
-		// Bounce cluster value: 1 extra mob = +28, 2 extra mobs (triple kill) = +56.
-		int effectiveCluster = Math.min(MAX_BOUNCE_CLUSTER, Math.max(1, c.clusterSize()));
-		s += (effectiveCluster - 1) * (shootable ? 28.0 : 14.0);
+		// Bounce cluster value: first 2 extra mobs full weight, extra Death Bow bounces (4..9) tapered weight.
+		int extraMobs = Math.min(maxBounceCluster, Math.max(1, c.clusterSize())) - 1;
+		int primaryExtra = Math.min(2, extraMobs);
+		int extendedExtra = Math.max(0, extraMobs - 2);
+		double perPrimary = shootable ? 28.0 : 14.0;
+		double perExtended = shootable ? 16.0 : 8.0;
+		s += primaryExtra * perPrimary + extendedExtra * perExtended;
 
-		// Distance penalty: closer is better.
-		s -= c.distance() * 3.0;
+		// Distance penalty: softer in long-range multi-bounce Death Bow mode so dense distant packs shine.
+		double distWeight = maxBounceCluster > DEFAULT_MAX_BOUNCE_CLUSTER ? 2.0 : 3.0;
+		s -= c.distance() * distWeight;
 
 		// Yaw alignment preference: flow forward rather than snapping 180° unnecessarily.
 		double yawErr = Math.abs(RotationMath.yawDelta(c.yaw(), playerYaw));
