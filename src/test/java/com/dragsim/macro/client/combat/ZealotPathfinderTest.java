@@ -215,12 +215,25 @@ class ZealotPathfinderTest {
 		// Jump Boost V landing-zone guard: jumping toward +X (yaw=-90) from dry bank (-1.5, 5, 2.5)
 		// crosses 2-block rim [0..1] and lands in water [2..5] -> must be flagged UNSAFE!
 		double jbReach = ZealotSteering.estimateJumpHorizReach(5, 0.35);
+		double jbPeak = ZealotSteering.estimateJumpPeakHeight(5);
 		double normalReach = ZealotSteering.estimateJumpHorizReach(0, 0.25);
-		assertTrue(jbReach >= 5.5 && jbReach > normalReach + 2.0,
+		assertTrue(jbReach >= 6.5 && jbReach > normalReach + 2.5,
 				"Jump Boost V reach (" + jbReach + ") must exceed normal reach (" + normalReach + ")");
-		assertFalse(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, -90.0, jbReach),
+		assertTrue(jbPeak >= 4.8 && jbPeak <= 5.4, "Jump Boost V peak should be ~5.1m, got " + jbPeak);
+		assertFalse(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, -90.0, jbReach, jbPeak),
 				"Jump Boost V jump toward nearby water lake must be blocked");
-		assertTrue(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, 90.0, jbReach),
+		assertTrue(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, 90.0, jbReach, jbPeak),
 				"Jump Boost V jump inland away from water must be allowed");
+
+		// Regression for (-664,-12,-277) -> (-668,-15,-278) hole: a 2-block ridge right in front of water
+		// MUST NOT mask the water hole 4..6m beyond it when jumping +5.1m high with Jump Boost V!
+		world.setBlock(0, 5, 2, 1.0);
+		world.setBlock(0, 6, 2, 1.0); // 2-block tall wall at d=1.5m — Jump Boost V flies right over it!
+		assertFalse(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, -90.0, jbReach, jbPeak),
+				"2-block ridge must NOT mask water hole behind it for Jump Boost V");
+		// Whereas a towering 7-block wall at d=1.5m genuinely stops flight before the water
+		for (int y = 5; y <= 11; y++) world.setBlock(0, y, 2, 1.0);
+		assertTrue(ZealotSteering.isJumpLandingSafe(world, -1.5, 5.0, 2.5, -90.0, jbReach, jbPeak),
+				"tall wall exceeding jump apex genuinely blocks flight before reaching water");
 	}
 }

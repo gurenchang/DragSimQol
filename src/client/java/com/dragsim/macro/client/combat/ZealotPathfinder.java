@@ -39,6 +39,8 @@ public final class ZealotPathfinder {
 	private static final double WATER_ADJACENT_PENALTY = 3.2;
 	/** Mild 2-block inland buffer penalty around water pools so Jump Boost steps don't hug the shore. */
 	private static final double WATER_BUFFER_PENALTY = 1.0;
+	/** Heavy penalty for stepping UP onto a 1-block ridge next to water (prevents Jump Boost overshoots into holes). */
+	private static final double WATER_STEP_UP_PENALTY = 8.0;
 	/** Small cost for jumping up 1 block so flat paths around bumps are preferred. */
 	private static final double STEP_UP_PENALTY = 0.65;
 	/** Minimum unobstructed corridor distance required before firing an AOTE/AOTV warp (eliminates wall-TPs!). */
@@ -350,6 +352,7 @@ public final class ZealotPathfinder {
 		if (fallbackShore != null) {
 			candidates.add(fallbackShore);
 		}
+		List<WarpPreview> validOptions = new ArrayList<>(5);
 		for (Point cand : candidates) {
 			double dx = cand.x() - px;
 			double dz = cand.z() - pz;
@@ -360,8 +363,16 @@ public final class ZealotPathfinder {
 			double pitch = RotationMath.clamp(rawPitch, -12.0, 28.0);
 			WarpPreview wp = validateHorizontalWaterRescueVector(level, player, eye, yaw, pitch);
 			if (wp != null) {
-				return wp;
+				validOptions.add(wp);
+				if (validOptions.size() >= 4) {
+					break;
+				}
 			}
+		}
+		if (!validOptions.isEmpty()) {
+			// Pick randomly among the top verified inland landing spots so repeated rescues vary naturally.
+			int pick = java.util.concurrent.ThreadLocalRandom.current().nextInt(validOptions.size());
+			return validOptions.get(pick);
 		}
 		// Radial fallback: sweep 16 directions at gentle level/downward pitch for ANY clear dry landing
 		for (double testPitch : new double[] { 6.0, 18.0, -4.0 }) {
@@ -505,6 +516,13 @@ public final class ZealotPathfinder {
 				double moveCost = diag ? 1.41421356 : 1.0;
 				if (ny > cur.y) {
 					moveCost += STEP_UP_PENALTY;
+					// Heavily penalize stepping up when water lies 2..5 blocks past the ridge (Jump Boost overshoot!)
+					for (int k = 2; k <= 5; k++) {
+						if (dropsIntoFluid(world, cur.x + d[0] * k, ny, cur.z + d[1] * k, MAX_DROP_BLOCKS + 2)) {
+							moveCost += WATER_STEP_UP_PENALTY;
+							break;
+						}
+					}
 				} else if (ny < cur.y) {
 					moveCost += (cur.y - ny) * 0.25;
 				}

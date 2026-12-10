@@ -289,18 +289,20 @@ class ZealotBotLogicTest {
 	}
 
 	@Test
-	void stuckDetectorCatchesWallPacingAndAbandonsUndamagedNormalOnly() {
-		assertTrue(ZealotController.isStuck(0.55, 850L, 0));
-		assertTrue(ZealotController.isStuck(0.40, 400L, 8));
-		assertFalse(ZealotController.isStuck(2.50, 850L, 10));
-		assertFalse(ZealotController.isStuck(0.40, 300L, 2));
+	void stuckDetectorCatchesWallPacingIgnoresAirborneAndAbandonsUndamagedAbilityOnly() {
+		assertTrue(ZealotController.isStuck(0.55, 850L, 0, true));
+		assertFalse(ZealotController.isStuck(0.55, 1_100L, 0, false),
+				"time-based stuck must NOT trigger mid-air during a 1.1s Jump Boost leap");
+		assertTrue(ZealotController.isStuck(0.40, 400L, 8, true));
+		assertFalse(ZealotController.isStuck(2.50, 850L, 10, true));
+		assertFalse(ZealotController.isStuck(0.40, 300L, 2, true));
 
-		// Normal/Bruiser abandoned after 2 casts with 0 HP damage; damaged mobs & Special are kept
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 1, false, 2_000L, 1_000L));
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, false, 1_400L, 1_000L));
-		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, false, 1_700L, 1_000L));
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, true, 1_700L, 1_000L));
-		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 2, false, 1_700L, 1_000L));
+		// Ability mode abandons Normal/Bruiser only after 4 undamaged casts; damaged & Special are kept
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 2, false, 2_000L, 1_000L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 4, false, 1_400L, 1_000L));
+		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 4, false, 1_700L, 1_000L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.NORMAL, 4, true, 1_700L, 1_000L));
+		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 4, false, 1_700L, 1_000L));
 		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.SPECIAL, 5, false, 5_000L, 1_000L));
 	}
 
@@ -359,14 +361,32 @@ class ZealotBotLogicTest {
 		assertEquals(ZealotWaterEscape.Phase.WARP_UP_AIM, startUp.phase());
 		assertEquals(ZealotWaterEscape.Action.SELECT_WARP_SLOT, startUp.action());
 		assertTrue(startUp.unclampedPitch());
-		assertEquals(-84.0, startUp.aimPitch(), 1e-6);
+		assertTrue(startUp.aimPitch() >= -86.0 && startUp.aimPitch() <= -72.0,
+				"randomized up pitch should lie in [-86, -72], got " + startUp.aimPitch());
+
+		// 3b. Regression for slot 2->1->2 bounce: sinking under overhang mid-WARP_UP_AIM keeps Slot 2 held
+		// and transitions to ESCAPE_OVERHANG instead of aborting to Slot 1 while still underwater!
+		ZealotWaterEscape.Output sank = escape.tick(new ZealotWaterEscape.Inputs(
+				true, false, -668.5, -16.7, -278.5, startUp.aimYaw(), startUp.aimPitch(),
+				0, true, true, shore, openSky, -84.0, 0.5, null, 1_500L));
+		assertEquals(ZealotWaterEscape.Phase.ESCAPE_OVERHANG, sank.phase());
+		assertEquals(ZealotWaterEscape.Action.NONE, sank.action());
+		assertTrue(escape.shouldKeepWarpSlot(), "must keep Slot 2 selected while swimming out from overhang");
+		assertFalse(sank.finished(), "must never declare WATER_ESCAPE done while still underwater");
+
+		// Re-emerging into open water immediately resumes WARP_UP_AIM without re-selecting Slot 2
+		ZealotWaterEscape.Output resumeUp = escape.tick(new ZealotWaterEscape.Inputs(
+				true, false, -676.5, -14.2, -282.5, startUp.aimYaw(), startUp.aimPitch(),
+				8, true, true, shore, null, -84.0, 9.0, null, 1_550L));
+		assertEquals(ZealotWaterEscape.Phase.WARP_UP_AIM, resumeUp.phase());
+		assertEquals(ZealotWaterEscape.Action.NONE, resumeUp.action());
 
 		// 4. Holding Slot 2 & aimed straight up -> fires CLICK_WARP_UP within 1..3 ticks
 		ZealotWaterEscape.Action upAction = ZealotWaterEscape.Action.NONE;
-		long t = 1_500L;
+		long t = 1_600L;
 		for (int i = 0; i < 6 && upAction != ZealotWaterEscape.Action.CLICK_WARP_UP; i++, t += 50L) {
 			ZealotWaterEscape.Output out = escape.tick(new ZealotWaterEscape.Inputs(
-					true, false, -676.5, -14.2, -282.5, startUp.aimYaw(), -84.0,
+					true, false, -676.5, -14.2, -282.5, resumeUp.aimYaw(), resumeUp.aimPitch(),
 					8, true, true, shore, null, -84.0, 9.0, null, t));
 			upAction = out.action();
 		}
@@ -375,14 +395,14 @@ class ZealotBotLogicTest {
 
 		// 5. Server TP lifts player +7.7 blocks (-14.2 -> -6.5) -> immediately transitions to Stage 2 WARP_HORIZ_AIM!
 		ZealotWaterEscape.Output afterUp = escape.tick(new ZealotWaterEscape.Inputs(
-				false, false, -676.5, -6.5, -282.5, startUp.aimYaw(), -84.0,
+				false, false, -676.5, -6.5, -282.5, resumeUp.aimYaw(), resumeUp.aimPitch(),
 				5, true, true, shore, null, -84.0, 5.0, horizPlan, t + 50L));
 		assertEquals(ZealotWaterEscape.Phase.WARP_HORIZ_AIM, afterUp.phase());
-		assertEquals(ZealotWaterEscape.Action.NONE, afterUp.action(), "must wait MIN_UP_TO_HORIZ_TICKS before 2nd click");
+		assertEquals(ZealotWaterEscape.Action.NONE, afterUp.action(), "must wait randomized 3..6 tick gap before 2nd click");
 
-		// 6. Camera pitches down to horizPlan (118°, +14°) -> fires CLICK_WARP_HORIZ after >= 3 ticks
+		// 6. Camera pitches down to horizPlan (118°, +14°) -> fires CLICK_WARP_HORIZ within 3..6 ticks
 		ZealotWaterEscape.Action horizAction = ZealotWaterEscape.Action.NONE;
-		for (int i = 0; i < 6 && horizAction != ZealotWaterEscape.Action.CLICK_WARP_HORIZ; i++, t += 50L) {
+		for (int i = 0; i < 8 && horizAction != ZealotWaterEscape.Action.CLICK_WARP_HORIZ; i++, t += 50L) {
 			ZealotWaterEscape.Output out = escape.tick(new ZealotWaterEscape.Inputs(
 					false, false, -676.5, -7.2, -282.5, 118.0, 14.0,
 					5, true, true, shore, null, -84.0, 5.0, horizPlan, t + 100L));
@@ -482,12 +502,77 @@ class ZealotBotLogicTest {
 		assertTrue(bowSel.target().entityId() >= 10, "Death Bow must prefer 6-mob pack at 22m over 2-mob pair at 12m");
 		assertEquals(6, bowSel.target().clusterSize());
 
-		// Approach stop distances & shortbow unkillable thresholds
+		// Approach stop distances & shortbow unkillable (never false-triggers on DragSim 100%-until-death HP)
 		assertEquals(14.0, ZealotController.approachStopDistance(ZealotType.BRUISER, true, true, 5.0, true), 1e-6);
 		assertEquals(6.0, ZealotController.approachStopDistance(ZealotType.SPECIAL, false, false, 10.0, true), 1e-6);
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 3, false, true, 2_500L, 1_000L, 2_200L));
-		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 5, false, true, 2_000L, 1_000L, 1_900L));
-		assertTrue(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 5, false, true, 2_500L, 1_000L, 2_300L));
+		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.BRUISER, 5, false, true, 2_500L, 1_000L, 2_300L));
 		assertFalse(ZealotController.shouldAbandonUnkillable(ZealotType.SPECIAL, 10, false, true, 5_000L, 1_000L, 4_800L));
+
+		// Soft deprioritization switches away to another shootable pack without hard-ignoring
+		sel.softDeprioritize(bowSel.target().entityId(), 1_000L, 650L);
+		Selection nextSel = sel.select(
+				List.of(pair1, pair2, pack1),
+				0.0, pack1.entityId(), 32.0, 10.5, ZealotTargetSelector.DEATH_BOW_MAX_BOUNCE_CLUSTER, 1_100L);
+		assertNotNull(nextSel.target());
+		assertTrue(nextSel.target().entityId() <= 2, "must switch to other live pack while pack1 is soft-deprioritized");
+		// When pack1 is the ONLY candidate, softDeprioritize still selects it (never idles)
+		Selection soloSel = sel.select(List.of(pack1), 0.0, pack1.entityId(), 32.0, 10.5, 9, 1_100L);
+		assertNotNull(soloSel.target());
+		assertEquals(pack1.entityId(), soloSel.target().entityId());
+	}
+
+	@Test
+	void toggleSprintKeyNeverBlinksAndMovementHumanizerSmoothsJumpsStrafesAndClicks() {
+		// 1. ToggleKeyMapping writeKeyState toggles ONCE on ON and ONCE on OFF (fixes 20 Hz blink!)
+		boolean[] keyDown = { false };
+		int[] toggleCalls = { 0 };
+		for (int i = 0; i < 20; i++) {
+			com.dragsim.macro.client.core.HeldKeySlot.writeKeyState(true, true, keyDown[0], d -> {
+				toggleCalls[0]++;
+				if (d) keyDown[0] = !keyDown[0];
+			});
+		}
+		assertTrue(keyDown[0]);
+		assertEquals(1, toggleCalls[0], "toggleSprint must only press ONCE across 20 hold ticks");
+		for (int i = 0; i < 5; i++) {
+			com.dragsim.macro.client.core.HeldKeySlot.writeKeyState(false, true, keyDown[0], d -> {
+				toggleCalls[0]++;
+				if (d) keyDown[0] = !keyDown[0];
+			});
+		}
+		assertFalse(keyDown[0]);
+		assertEquals(2, toggleCalls[0], "toggleSprint release must only toggle ONCE");
+
+		// 2. ZealotInputSession humanizes jumps (2..5 ticks), W<->S 1-tick neutral gap, and 2-tick A/D holds
+		ZealotInputSession sess = new ZealotInputSession(new Random(42L));
+		MoveWant j1 = sess.filterMovement(new MoveWant(true, false, false, false, true, true), false);
+		MoveWant j2 = sess.filterMovement(new MoveWant(true, false, false, false, true, false), false);
+		assertTrue(j1.jump() && j2.jump(), "single-tick jump request must latch >= 2 ticks");
+
+		// W -> S reversal inserts a 1-tick neutral gap when not urgentBrake
+		MoveWant gap = sess.filterMovement(new MoveWant(false, true, false, false, false, false), false);
+		assertFalse(gap.forward() || gap.backward(), "W->S reversal must insert 1-tick neutral gap");
+		MoveWant rev = sess.filterMovement(new MoveWant(false, true, false, false, false, false), false);
+		assertTrue(rev.backward(), "backward activates cleanly on the next tick");
+		// Urgent mid-air brake bypasses the 1-tick gap immediately
+		sess.filterMovement(new MoveWant(true, false, false, false, true, false), true);
+		MoveWant urgentBack = sess.filterMovement(new MoveWant(false, true, false, false, false, false), true);
+		assertTrue(urgentBack.backward(), "urgent mid-air water brake must engage immediately");
+
+		// 3. WASD Schmitt-trigger hysteresis prevents boundary flicker at 22.5°
+		MoveWant prevRight = new MoveWant(true, false, false, true, true, false);
+		MoveWant nearEdge = ZealotSteering.wasdForHeading(19.0, 0.0, false, true, prevRight);
+		assertTrue(nearEdge.right(), "hysteresis must keep right held at 19° (within 6° of 22.5°)");
+
+		// 4. Shortbow click cadence mixes quick cooldown taps (<230ms) with steady rhythm (>=230ms)
+		Random rng = new Random(123L);
+		int quick = 0, steady = 0;
+		for (int i = 0; i < 200; i++) {
+			long d = ZealotController.rollShortbowClickDelayMs(250L, rng);
+			if (d < 230L) quick++;
+			else steady++;
+		}
+		assertTrue(quick > 30 && steady > 80, "expected natural mix of cooldown taps and steady shots, got quick="
+				+ quick + " steady=" + steady);
 	}
 }

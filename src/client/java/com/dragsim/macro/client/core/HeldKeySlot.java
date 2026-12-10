@@ -55,4 +55,20 @@ public final class HeldKeySlot {
 	public void clearOwnership() {
 		owned = false;
 	}
+
+	/**
+	 * Applies a desired pressed state to either a normal hold key or a Minecraft {@code ToggleKeyMapping}.
+	 * In toggle mode (e.g. {@code toggleSprint:true}), {@code setDown(true)} inverts the key's state on
+	 * every call, so it is only called when {@code currentlyDown != wantDown}.
+	 */
+	public static void writeKeyState(boolean wantDown, boolean toggleMode, boolean currentlyDown,
+			Consumer<Boolean> setDown) {
+		if (toggleMode) {
+			if (currentlyDown != wantDown) {
+				setDown.accept(true);
+			}
+		} else {
+			setDown.accept(wantDown);
+		}
+	}
 }

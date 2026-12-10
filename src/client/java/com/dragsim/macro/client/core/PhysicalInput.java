@@ -63,4 +63,25 @@ public final class PhysicalInput {
 			return null;
 		}
 	}
+
+	/**
+	 * Writes a desired pressed state to {@code mapping}, respecting Minecraft's {@code toggleSprint}
+	 * and {@code toggleCrouch} options so toggle keys never blink on/off every tick.
+	 */
+	public static void setKeyDown(Minecraft mc, KeyMapping mapping, boolean wantDown) {
+		if (mapping == null) return;
+		HeldKeySlot.writeKeyState(wantDown, isToggleMode(mc, mapping), mapping.isDown(), mapping::setDown);
+	}
+
+	/** Whether {@code mapping} currently behaves as a toggle key in Minecraft's Options. */
+	public static boolean isToggleMode(Minecraft mc, KeyMapping mapping) {
+		if (mc == null || mc.options == null || mapping == null) return false;
+		if (mapping == mc.options.keySprint) {
+			return Boolean.TRUE.equals(mc.options.toggleSprint().get());
+		}
+		if (mapping == mc.options.keyShift) {
+			return Boolean.TRUE.equals(mc.options.toggleCrouch().get());
+		}
+		return false;
+	}
 }

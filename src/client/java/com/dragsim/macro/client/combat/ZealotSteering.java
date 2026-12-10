@@ -40,6 +40,7 @@ public final class ZealotSteering {
 
 	private int avoidSign; // +1 (right), -1 (left), 0 (none)
 	private long avoidCommitUntilMs;
+	private double latchedAirBrakeYaw = Double.NaN;
 
 	public record Plan(double steeredYaw, boolean needsJump, boolean pathBlocked, boolean suppressSprint) {
 		public Plan(double steeredYaw, boolean needsJump, boolean pathBlocked) {
@@ -50,6 +51,7 @@ public final class ZealotSteering {
 	public void reset() {
 		avoidSign = 0;
 		avoidCommitUntilMs = 0L;
+		latchedAirBrakeYaw = Double.NaN;
 	}
 
 	/**
@@ -57,16 +59,38 @@ public final class ZealotSteering {
 	 * Allows run-and-gun movement while turning to throw Flower of Truth without stopping.
 	 */
 	public static MoveWant wasdForHeading(double desiredMoveYaw, double cameraYaw, boolean jump) {
-		return wasdForHeading(desiredMoveYaw, cameraYaw, jump, true);
+		return wasdForHeading(desiredMoveYaw, cameraYaw, jump, true, null);
 	}
 
 	public static MoveWant wasdForHeading(double desiredMoveYaw, double cameraYaw, boolean jump, boolean allowSprint) {
+		return wasdForHeading(desiredMoveYaw, cameraYaw, jump, allowSprint, null);
+	}
+
+	/**
+	 * Projects heading onto WASD with an optional ±6° Schmitt-trigger deadband around sector edges
+	 * (prevents 1-tick A/D or W/S flicker when walking near a 22.5° / 67.5° / 112.5° boundary).
+	 */
+	public static MoveWant wasdForHeading(double desiredMoveYaw, double cameraYaw, boolean jump,
+			boolean allowSprint, MoveWant prev) {
 		double rel = RotationMath.yawDelta(desiredMoveYaw, cameraYaw);
 		double abs = Math.abs(rel);
-		boolean forward = abs <= 67.5;
-		boolean backward = abs >= 112.5;
-		boolean right = rel > 22.5 && rel < 157.5;
-		boolean left = rel < -22.5 && rel > -157.5;
+		double hyst = prev != null ? 6.0 : 0.0;
+		boolean forward = prev != null && prev.forward() ? abs <= 67.5 + hyst : abs <= 67.5;
+		boolean backward = prev != null && prev.backward() ? abs >= 112.5 - hyst : abs >= 112.5;
+		if (forward && backward) {
+			forward = abs < 90.0;
+			backward = !forward;
+		}
+		boolean right = prev != null && prev.right()
+				? (rel > 22.5 - hyst && rel < 157.5 + hyst)
+				: (rel > 22.5 && rel < 157.5);
+		boolean left = prev != null && prev.left()
+				? (rel < -22.5 + hyst && rel > -157.5 - hyst)
+				: (rel < -22.5 && rel > -157.5);
+		if (left && right) {
+			left = rel < 0.0;
+			right = !left;
+		}
 		// Minecraft only sprints while holding forward (not backward).
 		boolean sprint = allowSprint && forward && !backward;
 		return new MoveWant(forward, backward, left, right, sprint, jump);
@@ -80,19 +104,36 @@ public final class ZealotSteering {
 	}
 
 	/**
+	 * Estimates vertical jump apex height (blocks) for a given Jump Boost level.
+	 * Normal jump = ~1.35 m; Jump Boost V (v0 = 0.92) = ~5.08 m.
+	 */
+	public static double estimateJumpPeakHeight(int jumpBoostLevel) {
+		if (jumpBoostLevel <= 0) {
+			return 1.35;
+		}
+		double v0 = 0.42 + 0.1 * jumpBoostLevel;
+		return RotationMath.clamp((v0 * v0) / (2.0 * 0.08) * 0.96, 1.35, 10.0);
+	}
+
+	/**
 	 * Estimates horizontal jump flight distance (blocks) from Jump Boost level and horizontal speed.
-	 * Jump Boost V (v0 = 0.92, ~21 ticks air) at DragSim speed travels ~5.5..7.5 m horizontally.
+	 * Jump Boost V (v0 = 0.92, ~22 ticks air) at DragSim speed travels ~6.5..9.0 m horizontally.
 	 */
 	public static double estimateJumpHorizReach(int jumpBoostLevel, double horizSpeedPerTick) {
 		double airtimeTicks;
+		double speed;
+		double minReach;
 		if (jumpBoostLevel <= 0) {
 			airtimeTicks = 12.0;
+			speed = Math.max(0.24, horizSpeedPerTick);
+			minReach = 3.0;
 		} else {
 			double v0 = 0.42 + 0.1 * jumpBoostLevel;
-			airtimeTicks = (2.0 * v0 / 0.08) * 0.92;
+			airtimeTicks = (2.0 * v0 / 0.08) * 0.94;
+			speed = Math.max(0.32, horizSpeedPerTick);
+			minReach = jumpBoostLevel >= 3 ? 6.5 : 4.2;
 		}
-		double speed = Math.max(0.24, horizSpeedPerTick);
-		return RotationMath.clamp(speed * airtimeTicks * 0.88, 3.0, 8.0);
+		return RotationMath.clamp(speed * airtimeTicks * 0.92, minReach, 9.5);
 	}
 
 	/**
@@ -158,32 +199,45 @@ public final class ZealotSteering {
 			return false;
 		}
 		LocalPlayer player = mc.player;
-		double reach = estimateJumpHorizReach(jumpBoostLevel(player), player.getDeltaMovement().horizontalDistance());
-		return isJumpLandingSafe(mc.level, player, player.position(), yawDeg, reach);
+		int jbLevel = jumpBoostLevel(player);
+		double reach = estimateJumpHorizReach(jbLevel, player.getDeltaMovement().horizontalDistance());
+		double peak = estimateJumpPeakHeight(jbLevel);
+		return isJumpLandingSafe(mc.level, player, player.position(), yawDeg, reach, peak);
 	}
 
 	/** Pure WorldView jump-landing safety check for unit tests. */
 	public static boolean isJumpLandingSafe(WorldView world, double px, double py, double pz,
 			double yawDeg, double jumpReach) {
+		double assumedPeak = jumpReach >= 5.0 ? 5.1 : 1.5;
+		return isJumpLandingSafe(world, px, py, pz, yawDeg, jumpReach, assumedPeak);
+	}
+
+	/**
+	 * Pure WorldView jump-landing check that only clips against walls taller than {@code jumpPeak}
+	 * (so 1..3 block ridges that Jump Boost V flies right over never hide a water pit beyond them).
+	 */
+	public static boolean isJumpLandingSafe(WorldView world, double px, double py, double pz,
+			double yawDeg, double jumpReach, double jumpPeak) {
 		double rad = Math.toRadians(yawDeg);
 		double dx = -Math.sin(rad);
 		double dz = Math.cos(rad);
 		double rx = -dz;
 		double rz = dx;
+		int wallY = (int) Math.floor(py + jumpPeak + 0.5);
+		int dropScan = (int) Math.ceil(MAX_SAFE_DROP_BLOCKS + jumpPeak + 3.0);
 		int maxStep = Math.max(2, (int) Math.ceil(jumpReach));
 		for (int step = 2; step <= maxStep; step++) {
 			double d = Math.min(jumpReach, step);
-			// Stop checking past a solid vertical wall that would halt forward flight at jump height
+			// Only stop checking past a tall wall that actually blocks flight at jump apex height
 			int wallX = (int) Math.floor(px + dx * d);
 			int wallZ = (int) Math.floor(pz + dz * d);
-			int wallY = (int) Math.floor(py + 2.2);
 			if (world.isLoaded(wallX, wallY, wallZ) && world.blockHeight(wallX, wallY, wallZ) > 0.55) {
 				break;
 			}
 			for (double lat : SHOULDER_OFFSETS) {
 				double cx = px + dx * d + rx * lat;
 				double cz = pz + dz * d + rz * lat;
-				if (!ZealotPathfinder.hasDryGroundBelow(world, cx, py + 1.5, cz, (int) Math.ceil(MAX_SAFE_DROP_BLOCKS + 4.0))) {
+				if (!ZealotPathfinder.hasDryGroundBelow(world, cx, py + jumpPeak, cz, dropScan)) {
 					return false;
 				}
 			}
@@ -192,28 +246,31 @@ public final class ZealotSteering {
 	}
 
 	private static boolean isJumpLandingSafe(ClientLevel level, LocalPlayer player, Vec3 feet,
-			double yawDeg, double jumpReach) {
+			double yawDeg, double jumpReach, double jumpPeak) {
 		double rad = Math.toRadians(yawDeg);
 		double dx = -Math.sin(rad);
 		double dz = Math.cos(rad);
 		double rx = -dz;
 		double rz = dx;
-		// Clip jump-height ray against any tall wall that would stop horizontal flight early
-		Vec3 arcStart = new Vec3(feet.x, feet.y + 2.1, feet.z);
-		Vec3 arcEnd = new Vec3(feet.x + dx * jumpReach, feet.y + 2.1, feet.z + dz * jumpReach);
+		// Clip ray at apex height (feet.y + jumpPeak + 0.5) so Jump Boost V doesn't stop scanning at 1..3 block walls!
+		double clipY = feet.y + jumpPeak + 0.5;
+		Vec3 arcStart = new Vec3(feet.x, clipY, feet.z);
+		Vec3 arcEnd = new Vec3(feet.x + dx * jumpReach, clipY, feet.z + dz * jumpReach);
 		HitResult wallHit = level.clip(new ClipContext(
 				arcStart, arcEnd, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
 		double checkDist = wallHit.getType() == HitResult.Type.MISS
 				? jumpReach
 				: Math.max(1.8, arcStart.distanceTo(wallHit.getLocation()) - 0.35);
 
+		double scanY = feet.y + jumpPeak;
+		double scanDrop = MAX_SAFE_DROP_BLOCKS + jumpPeak + 3.0;
 		int maxStep = Math.max(2, (int) Math.ceil(checkDist));
 		for (int step = 2; step <= maxStep; step++) {
 			double d = Math.min(checkDist, step);
 			for (double lat : SHOULDER_OFFSETS) {
 				double cx = feet.x + dx * d + rx * lat;
 				double cz = feet.z + dz * d + rz * lat;
-				if (!hasDryGroundBelow(level, cx, feet.y + 1.8, cz, MAX_SAFE_DROP_BLOCKS + 4.0)) {
+				if (!hasDryGroundBelow(level, cx, scanY, cz, scanDrop)) {
 					return false;
 				}
 			}
@@ -222,12 +279,13 @@ public final class ZealotSteering {
 	}
 
 	/**
-	 * Mid-air water/void guard: while airborne, checks whether forward flight or current velocity leads
-	 * over water/void (scanning 11 blocks down). If so, returns an air-brake or pull-back-to-shore
-	 * {@link MoveWant}; returns {@code null} when airborne ground ahead is safe.
+	 * Mid-air water/void guard with steady brake latching: while airborne, checks 1..4.5 m ahead along
+	 * velocity and desired heading (scanning 11 blocks down). Once engaged, stays committed to braking
+	 * until landing or until the full 4.5 m forward path is dry again (prevents 1-tick W/S flicker).
 	 */
-	public static MoveWant computeAirborneSafetyMove(Minecraft mc, double desiredYaw, double cameraYaw) {
+	public MoveWant computeAirborneSafetyMove(Minecraft mc, double desiredYaw, double cameraYaw) {
 		if (mc == null || mc.player == null || mc.level == null || mc.player.onGround()) {
+			latchedAirBrakeYaw = Double.NaN;
 			return null;
 		}
 		LocalPlayer player = mc.player;
@@ -242,13 +300,16 @@ public final class ZealotSteering {
 		boolean aheadSafe = hasDryPathAirborne(level, feet, checkYaw)
 				&& hasDryPathAirborne(level, feet, desiredYaw);
 		if (aheadSafe) {
+			latchedAirBrakeYaw = Double.NaN;
 			return null;
 		}
 
-		// Still over dry ground right beneath us -> brake opposite travel to drop onto the dry rim!
+		// Still over dry ground right beneath us -> commit steadily to braking opposite travel!
 		if (hasDryGroundBelow(level, feet.x, feet.y, feet.z, AIRBORNE_MAX_DROP_BLOCKS)) {
-			double brakeYaw = RotationMath.wrapDegrees(checkYaw + 180.0);
-			return wasdForHeading(brakeYaw, cameraYaw, false, false);
+			if (Double.isNaN(latchedAirBrakeYaw)) {
+				latchedAirBrakeYaw = RotationMath.wrapDegrees(checkYaw + 180.0);
+			}
+			return wasdForHeading(latchedAirBrakeYaw, cameraYaw, false, false);
 		}
 
 		// Already drifted out over water while mid-air -> pull straight back toward the nearest dry bank!
@@ -256,10 +317,13 @@ public final class ZealotSteering {
 		if (shore != null) {
 			double pullYaw = RotationMath.wrapDegrees(
 					RotationMath.targetYaw(shore.x() - feet.x, shore.z() - feet.z));
+			latchedAirBrakeYaw = pullYaw;
 			return wasdForHeading(pullYaw, cameraYaw, false, false);
 		}
-		double brakeYaw = RotationMath.wrapDegrees(checkYaw + 180.0);
-		return wasdForHeading(brakeYaw, cameraYaw, false, false);
+		if (Double.isNaN(latchedAirBrakeYaw)) {
+			latchedAirBrakeYaw = RotationMath.wrapDegrees(checkYaw + 180.0);
+		}
+		return wasdForHeading(latchedAirBrakeYaw, cameraYaw, false, false);
 	}
 
 	private static boolean hasDryPathAirborne(ClientLevel level, Vec3 feet, double yawDeg) {
@@ -268,7 +332,7 @@ public final class ZealotSteering {
 		double dz = Math.cos(rad);
 		double rx = -dz;
 		double rz = dx;
-		for (double d : new double[] { 1.0, 2.0, 3.2 }) {
+		for (double d : new double[] { 1.0, 2.0, 3.2, 4.5 }) {
 			for (double lat : SHOULDER_OFFSETS) {
 				if (!hasDryGroundBelow(level, feet.x + dx * d + rx * lat, feet.y,
 						feet.z + dz * d + rz * lat, AIRBORNE_MAX_DROP_BLOCKS)) {
@@ -282,7 +346,7 @@ public final class ZealotSteering {
 	/**
 	 * Evaluates obstacles along {@code desiredYaw} and picks the smallest whisker deflection
 	 * that avoids solid/overhanging walls, deep cliffs, and water-overshoot jumps.
-	 * If every direction leads into water/cliff/void, returns {@code pathBlocked = true} so the caller halts.
+	 * Never performs a jump whose projected Jump Boost arc lands in water or void.
 	 */
 	public Plan steerAroundObstacles(Minecraft mc, double desiredYaw, long nowMs) {
 		if (mc == null || mc.player == null || mc.level == null) {
@@ -295,7 +359,9 @@ public final class ZealotSteering {
 		ClientLevel level = mc.level;
 		Vec3 feet = player.position();
 		double maxDrop = player.onGround() ? MAX_SAFE_DROP_BLOCKS : AIRBORNE_MAX_DROP_BLOCKS;
-		double jumpReach = estimateJumpHorizReach(jumpBoostLevel(player), player.getDeltaMovement().horizontalDistance());
+		int jbLevel = jumpBoostLevel(player);
+		double jumpReach = estimateJumpHorizReach(jbLevel, player.getDeltaMovement().horizontalDistance());
+		double jumpPeak = estimateJumpPeakHeight(jbLevel);
 
 		Probe direct = probeDirection(level, player, feet, desiredYaw, OBSTACLE_LOOKAHEAD, maxDrop);
 		if (direct == Probe.CLEAR) {
@@ -305,14 +371,14 @@ public final class ZealotSteering {
 			if (!player.onGround()) {
 				return new Plan(desiredYaw, false, false, false);
 			}
-			if (isJumpLandingSafe(level, player, feet, desiredYaw, jumpReach)) {
+			if (isJumpLandingSafe(level, player, feet, desiredYaw, jumpReach, jumpPeak)) {
 				return new Plan(desiredYaw, true, false, false);
 			}
-			// Jumping straight along desiredYaw would overshoot into water/void! Try safe whiskers first.
+			// Jumping straight along desiredYaw would overshoot into water/void — deflect around it instead!
 		}
 
 		double[] offsets = whiskerOffsets(avoidSign);
-		// Pass 1: prefer flat CLEAR whiskers or STEP_UP whiskers with a verified dry jump landing
+		// Prefer flat CLEAR whiskers or STEP_UP whiskers with a verified dry jump landing across full apex reach
 		for (double offset : offsets) {
 			double yaw = RotationMath.wrapDegrees(desiredYaw + offset);
 			Probe p = probeDirection(level, player, feet, yaw, OBSTACLE_LOOKAHEAD, maxDrop);
@@ -321,21 +387,15 @@ public final class ZealotSteering {
 				avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS;
 				return new Plan(yaw, false, false, false);
 			}
-			if (p == Probe.STEP_UP && (!player.onGround() || isJumpLandingSafe(level, player, feet, yaw, jumpReach))) {
+			if (p == Probe.STEP_UP
+					&& (!player.onGround() || isJumpLandingSafe(level, player, feet, yaw, jumpReach, jumpPeak))) {
 				avoidSign = offset > 0 ? 1 : -1;
 				avoidCommitUntilMs = nowMs + SIDE_COMMIT_MS;
 				return new Plan(yaw, player.onGround(), false, false);
 			}
 		}
 
-		// If direct STEP_UP had immediate dry ground at the step lip [1.0..1.8 m], allow a cautious no-sprint hop
-		// (mid-air water brake will halt horizontal flight onto the dry lip before reaching the water!).
-		if (direct == Probe.STEP_UP && player.onGround()
-				&& isImmediateStepLipDry(level, feet, desiredYaw)) {
-			return new Plan(desiredYaw, true, false, true);
-		}
-
-		// Surrounded: pick a cliff/water-safe retreat direction if one exists; never walk/jump into the void.
+		// Surrounded: pick a cliff/water-safe non-jumping retreat direction; NEVER hop toward water/void.
 		int dir = avoidSign != 0 ? avoidSign : 1;
 		for (double offset : new double[] { dir * 115.0, -dir * 115.0, dir * 150.0, -dir * 150.0, 180.0 }) {
 			double yaw = RotationMath.wrapDegrees(desiredYaw + offset);
@@ -346,18 +406,6 @@ public final class ZealotSteering {
 			}
 		}
 		return new Plan(desiredYaw, false, true, false);
-	}
-
-	private static boolean isImmediateStepLipDry(ClientLevel level, Vec3 feet, double yawDeg) {
-		double rad = Math.toRadians(yawDeg);
-		double dx = -Math.sin(rad);
-		double dz = Math.cos(rad);
-		for (double d : new double[] { 1.1, 1.7 }) {
-			if (!hasDryGroundBelow(level, feet.x + dx * d, feet.y + 1.5, feet.z + dz * d, MAX_SAFE_DROP_BLOCKS)) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	/**
@@ -465,7 +513,8 @@ public final class ZealotSteering {
 			return Probe.CLEAR;
 		}
 		boolean stepClear = bandClear(level, player, feet, dx, dz, rx, rz, 1.25, STEP_UP_LOOKAHEAD + 0.5)
-				&& bandClear(level, player, feet, dx, dz, rx, rz, 2.25, STEP_UP_LOOKAHEAD + 0.5);
+				&& bandClear(level, player, feet, dx, dz, rx, rz, 2.25, STEP_UP_LOOKAHEAD + 0.5)
+				&& rayClear(level, player, feet.x, feet.y + 1.8, feet.z, feet.x, feet.y + 3.4, feet.z);
 		return stepClear ? Probe.STEP_UP : Probe.BLOCKED;
 	}
 

@@ -741,7 +741,7 @@ public final class RouteWalkerController {
 		if (mc != null && mc.options != null) {
 			KeyMapping mapping = key.apply(mc);
 			if (mapping != null) {
-				mapping.setDown(down);
+				PhysicalInput.setKeyDown(mc, mapping, down);
 			}
 		}
 	}

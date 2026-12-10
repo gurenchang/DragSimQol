@@ -99,11 +99,14 @@ public final class ZealotWaterEscape {
 	private long stageEnteredAtMs;
 	private int waitTicks;
 	private int ticksSinceLastClick;
+	private int horizMinGapTicks = MIN_UP_TO_HORIZ_TICKS;
 	private int upClicksDone;
 	private double preWarpY;
 	private double lockedUpYaw;
 	private double lockedUpPitch = -84.0;
 	private WarpPreview lockedHorizPlan;
+	/** Keeps Slot 2 selected while briefly swimming out from under an overhang to retry Stage 1 UP warp. */
+	private boolean keepWarpSlotHeld;
 
 	public ZealotWaterEscape() {
 		this(new Random());
@@ -122,6 +125,11 @@ public final class ZealotWaterEscape {
 				|| phase == Phase.WARP_HORIZ_AIM || phase == Phase.WARP_RETURN;
 	}
 
+	/** True when Slot 2 should stay selected (active warp stages or overhang retry while holding warp sword). */
+	public boolean shouldKeepWarpSlot() {
+		return isWarpingPhase() || keepWarpSlotHeld;
+	}
+
 	public Phase phase() {
 		return phase;
 	}
@@ -133,11 +141,13 @@ public final class ZealotWaterEscape {
 		stageEnteredAtMs = 0L;
 		waitTicks = 0;
 		ticksSinceLastClick = 0;
+		horizMinGapTicks = MIN_UP_TO_HORIZ_TICKS;
 		upClicksDone = 0;
 		preWarpY = 0.0;
 		lockedUpYaw = 0.0;
 		lockedUpPitch = -84.0;
 		lockedHorizPlan = null;
+		keepWarpSlotHeld = false;
 	}
 
 	/** Advances one client tick and returns aim, movement, slot/click, and visualizer commands. */
@@ -175,6 +185,10 @@ public final class ZealotWaterEscape {
 
 	private Output tickEscapeOverhang(Inputs in, long now) {
 		if (isConfirmedDryOut(in, now)) {
+			if (keepWarpSlotHeld && in.holdingWarpSlot()) {
+				enterReturn();
+				return new Output(phase, Action.NONE, in.playerYaw(), 0.0, false, in.playerYaw(), false, false, null, null, false);
+			}
 			reset();
 			return finishedOutput(in);
 		}
@@ -197,6 +211,10 @@ public final class ZealotWaterEscape {
 
 	private Output tickSwimOut(Inputs in, long now) {
 		if (isConfirmedDryOut(in, now)) {
+			if (keepWarpSlotHeld && in.holdingWarpSlot()) {
+				enterReturn();
+				return new Output(phase, Action.NONE, in.playerYaw(), 0.0, false, in.playerYaw(), false, false, null, null, false);
+			}
 			reset();
 			return finishedOutput(in);
 		}
@@ -213,7 +231,7 @@ public final class ZealotWaterEscape {
 
 		boolean shallowBank = shore != null && shore.y() <= in.playerY() + 1.15;
 		long requiredGrace = shallowBank ? SHALLOW_SWIM_GRACE_MS : DEEP_SWIM_GRACE_MS;
-		boolean graceElapsed = (now - startedAtMs) >= requiredGrace;
+		boolean graceElapsed = keepWarpSlotHeld || (now - startedAtMs) >= requiredGrace;
 
 		if (in.canWarpNow() && graceElapsed && in.bestUpClearDist() >= MIN_UP_CLEAR_DIST) {
 			beginWarpUp(in, swimYaw, now);
@@ -230,9 +248,14 @@ public final class ZealotWaterEscape {
 		phase = Phase.WARP_UP_AIM;
 		stageEnteredAtMs = now;
 		preWarpY = in.playerY();
-		lockedUpYaw = preferredYaw;
-		lockedUpPitch = in.bestUpPitchDeg();
+		keepWarpSlotHeld = true;
+		// Vary upward warp angle organically so repeated water rescues never look identical.
+		double yawJitter = (random.nextDouble() * 14.0) - 7.0;
+		double pitchJitter = (random.nextDouble() * 6.0) - 2.0;
+		lockedUpYaw = RotationMath.wrapDegrees(preferredYaw + yawJitter);
+		lockedUpPitch = RotationMath.clamp(in.bestUpPitchDeg() + pitchJitter, -86.0, -72.0);
 		waitTicks = randRange(1, 3);
+		horizMinGapTicks = randRange(MIN_UP_TO_HORIZ_TICKS, 6);
 	}
 
 	private Output tickWarpUpAim(Inputs in, long now) {
@@ -240,7 +263,17 @@ public final class ZealotWaterEscape {
 			enterReturn();
 			return new Output(phase, Action.NONE, in.playerYaw(), 0.0, false, in.playerYaw(), false, false, null, null, false);
 		}
-		if ((now - stageEnteredAtMs) >= UP_AIM_TIMEOUT_MS || in.bestUpClearDist() < MIN_UP_CLEAR_DIST) {
+		boolean blockedAbove = in.bestUpClearDist() < MIN_UP_CLEAR_DIST
+				|| in.overheadClearBlocks() < MIN_OVERHEAD_FOR_UP_WARP;
+		boolean timedOut = (now - stageEnteredAtMs) >= UP_AIM_TIMEOUT_MS;
+		if (blockedAbove || timedOut) {
+			// Still underwater & warp available: stay in Slot 2 and swim out from under the overhang instead of aborting!
+			if (in.inWater() && in.canWarpNow()) {
+				keepWarpSlotHeld = true;
+				phase = Phase.ESCAPE_OVERHANG;
+				stageEnteredAtMs = now;
+				return tickEscapeOverhang(in, now);
+			}
 			enterReturn();
 			return new Output(phase, Action.NONE, lockedUpYaw, 0.0, false, lockedUpYaw, false, in.inWater(), null, in.nearestShore(), false);
 		}
@@ -288,7 +321,7 @@ public final class ZealotWaterEscape {
 			if (needSecondUp) {
 				phase = Phase.WARP_UP_AIM;
 				stageEnteredAtMs = now;
-				lockedUpPitch = in.bestUpPitchDeg();
+				lockedUpPitch = RotationMath.clamp(in.bestUpPitchDeg() + (random.nextDouble() * 5.0 - 2.0), -86.0, -72.0);
 				waitTicks = randRange(3, 5);
 				return new Output(phase, Action.NONE, lockedUpYaw, lockedUpPitch, true,
 						lockedUpYaw, false, in.inWater(), buildUpPreview(in), in.nearestShore(), false);
@@ -300,11 +333,23 @@ public final class ZealotWaterEscape {
 				stageEnteredAtMs = now;
 				return tickWarpHorizAim(in, now);
 			}
+			if (in.inWater() && in.canWarpNow()) {
+				keepWarpSlotHeld = true;
+				phase = in.overheadClearBlocks() < MIN_OVERHEAD_FOR_UP_WARP ? Phase.ESCAPE_OVERHANG : Phase.SWIM_OUT;
+				stageEnteredAtMs = now;
+				return phase == Phase.ESCAPE_OVERHANG ? tickEscapeOverhang(in, now) : tickSwimOut(in, now);
+			}
 			enterReturn();
 			return new Output(phase, Action.NONE, lockedUpYaw, 5.0, false, lockedUpYaw, true, false, null, in.nearestShore(), false);
 		}
 
 		if (timedOut) {
+			if (in.inWater() && in.canWarpNow()) {
+				keepWarpSlotHeld = true;
+				phase = in.overheadClearBlocks() < MIN_OVERHEAD_FOR_UP_WARP ? Phase.ESCAPE_OVERHANG : Phase.SWIM_OUT;
+				stageEnteredAtMs = now;
+				return phase == Phase.ESCAPE_OVERHANG ? tickEscapeOverhang(in, now) : tickSwimOut(in, now);
+			}
 			enterReturn();
 			return new Output(phase, Action.NONE, lockedUpYaw, 0.0, false, lockedUpYaw, false, in.inWater(), null, in.nearestShore(), false);
 		}
@@ -326,6 +371,14 @@ public final class ZealotWaterEscape {
 		boolean timedOut = (now - stageEnteredAtMs) >= HORIZ_AIM_TIMEOUT_MS;
 		boolean fellBackWet = in.inWater() && (now - stageEnteredAtMs) >= 650L;
 		if (lockedHorizPlan == null || timedOut || fellBackWet) {
+			if (in.inWater() && in.canWarpNow()) {
+				keepWarpSlotHeld = true;
+				upClicksDone = 0;
+				lockedHorizPlan = null;
+				phase = in.overheadClearBlocks() < MIN_OVERHEAD_FOR_UP_WARP ? Phase.ESCAPE_OVERHANG : Phase.SWIM_OUT;
+				stageEnteredAtMs = now;
+				return phase == Phase.ESCAPE_OVERHANG ? tickEscapeOverhang(in, now) : tickSwimOut(in, now);
+			}
 			enterReturn();
 			return new Output(phase, Action.NONE, lockedUpYaw, 0.0, false, lockedUpYaw, false, in.inWater(), null, in.nearestShore(), false);
 		}
@@ -341,7 +394,7 @@ public final class ZealotWaterEscape {
 
 		double yawErr = Math.abs(RotationMath.yawDelta(aimYaw, in.playerYaw()));
 		double pitchErr = Math.abs(aimPitch - in.playerPitch());
-		if (ticksSinceLastClick >= MIN_UP_TO_HORIZ_TICKS
+		if (ticksSinceLastClick >= horizMinGapTicks
 				&& yawErr <= HORIZ_AIM_TOL_DEG && pitchErr <= HORIZ_AIM_TOL_DEG) {
 			ticksSinceLastClick = 0;
 			enterReturn();

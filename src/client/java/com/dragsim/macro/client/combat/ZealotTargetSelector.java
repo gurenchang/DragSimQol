@@ -22,11 +22,15 @@ public final class ZealotTargetSelector {
 	static final long DEFAULT_IGNORE_MS = 3_000L;
 	/** Bonus keeping the current target so the bot doesn't oscillate between equal Zealots. */
 	private static final double STICKINESS_BONUS = 22.0;
+	/** Soft score penalty applied briefly after lethal-expected shots so Death Bow cycles to the next live pack. */
+	private static final double SOFT_DEPRIORITIZE_PENALTY = 95.0;
 
 	private final Map<Integer, Long> ignoredUntil = new HashMap<>();
+	private final Map<Integer, Long> softCooldownUntil = new HashMap<>();
 
 	public void reset() {
 		ignoredUntil.clear();
+		softCooldownUntil.clear();
 	}
 
 	public void ignore(int entityId, long nowMs) {
@@ -35,6 +39,19 @@ public final class ZealotTargetSelector {
 
 	public void ignore(int entityId, long nowMs, long durationMs) {
 		ignoredUntil.put(entityId, nowMs + Math.max(500L, durationMs));
+	}
+
+	/**
+	 * Temporarily lowers priority of a mob that already has lethal arrows in flight,
+	 * letting another shootable pack win while still falling back to it if no other target is shootable.
+	 */
+	public void softDeprioritize(int entityId, long nowMs, long durationMs) {
+		softCooldownUntil.put(entityId, nowMs + Math.max(150L, durationMs));
+	}
+
+	public boolean isSoftDeprioritized(int entityId, long nowMs) {
+		Long until = softCooldownUntil.get(entityId);
+		return until != null && nowMs < until;
 	}
 
 	public boolean isIgnored(int entityId, long nowMs) {
@@ -89,7 +106,11 @@ public final class ZealotTargetSelector {
 			if (isIgnored(c.entityId(), nowMs)) {
 				continue;
 			}
-			double score = score(c, playerYaw, currentTargetId, weaponRange, bounceCap);
+			boolean softDep = isSoftDeprioritized(c.entityId(), nowMs);
+			double score = score(c, playerYaw, softDep ? -1 : currentTargetId, weaponRange, bounceCap);
+			if (softDep) {
+				score -= SOFT_DEPRIORITIZE_PENALTY;
+			}
 			if (score > bestScore) {
 				bestScore = score;
 				best = c;
@@ -143,10 +164,18 @@ public final class ZealotTargetSelector {
 	}
 
 	private void pruneIgnored(long nowMs) {
-		if (ignoredUntil.isEmpty()) return;
-		for (Iterator<Map.Entry<Integer, Long>> it = ignoredUntil.entrySet().iterator(); it.hasNext(); ) {
-			if (nowMs >= it.next().getValue()) {
-				it.remove();
+		if (!ignoredUntil.isEmpty()) {
+			for (Iterator<Map.Entry<Integer, Long>> it = ignoredUntil.entrySet().iterator(); it.hasNext(); ) {
+				if (nowMs >= it.next().getValue()) {
+					it.remove();
+				}
+			}
+		}
+		if (!softCooldownUntil.isEmpty()) {
+			for (Iterator<Map.Entry<Integer, Long>> it = softCooldownUntil.entrySet().iterator(); it.hasNext(); ) {
+				if (nowMs >= it.next().getValue()) {
+					it.remove();
+				}
 			}
 		}
 	}

@@ -63,14 +63,16 @@ public final class ZealotController {
 	private static final double RECOVERY_CLEAR_DIST = 4.0;
 	/** Give up on a target after staying in weapon range without killing it. */
 	private static final long IN_RANGE_TIMEOUT_MS = 6_000L;
+	private static final long SHORTBOW_IN_RANGE_TIMEOUT_MS = 4_500L;
 	private static final long CHASE_TIMEOUT_MS = 12_000L;
 	private static final long SPECIAL_TARGET_TIMEOUT_MS = 14_000L;
-	/** Abandon non-Special targets that take 0 HP damage across 2 FoT casts or 5 Shortbow shots. */
-	private static final int MAX_UNDAMAGED_CASTS_NORMAL = 2;
-	private static final int MAX_UNDAMAGED_SHOTS_SHORTBOW = 5;
+	/** Abandon non-Special Ability targets after 4 casts with 0 HP delta; Shortbow relies on in-range timeout. */
+	private static final int MAX_UNDAMAGED_CASTS_NORMAL = 4;
 	private static final long UNKILLABLE_CAST_SETTLE_MS = 650L;
-	private static final long UNKILLABLE_SHORTBOW_WINDOW_MS = 1_400L;
 	private static final long UNKILLABLE_IGNORE_MS = 5_000L;
+	/** After 2 Death Bow shots on a Normal/Bruiser, briefly deprioritize it so we switch to the next live pack during ping delay. */
+	static final int SHORTBOW_SOFT_SWITCH_SHOTS = 2;
+	private static final long SHORTBOW_SOFT_SWITCH_MS = 650L;
 	/** Ranged weapons stop closing at 9.5 m (FoT) or 14.0 m (Death Bow); melee weave to 2.6 m; Special to 2.2 m / 6.0 m. */
 	private static final double NORMAL_APPROACH_STOP_DIST = 9.5;
 	private static final double BOW_APPROACH_STOP_DIST = 14.0;
@@ -481,14 +483,15 @@ public final class ZealotController {
 							settings.getTurnSpeedDps(), settings.isMouseSteps());
 				}
 				MoveWant airSafety = !player.onGround() && !Double.isNaN(recoveryYaw)
-						? ZealotSteering.computeAirborneSafetyMove(mc, recoveryYaw, player.getYRot())
+						? steering.computeAirborneSafetyMove(mc, recoveryYaw, player.getYRot())
 						: null;
 				if (airSafety != null) {
-					input.apply(mc, airSafety);
+					input.apply(mc, airSafety, true);
 				} else if (!Double.isNaN(recoveryYaw) && ZealotSteering.hasSafeGroundAhead(mc, recoveryYaw)) {
 					boolean safeJump = player.onGround() && player.horizontalCollision
 							&& ZealotSteering.isJumpLandingSafe(mc, recoveryYaw);
-					MoveWant move = ZealotSteering.wasdForHeading(recoveryYaw, player.getYRot(), safeJump);
+					MoveWant move = ZealotSteering.wasdForHeading(
+							recoveryYaw, player.getYRot(), safeJump, true, input.lastMove());
 					input.apply(mc, move);
 				} else {
 					input.releaseMovement(mc);
@@ -584,13 +587,14 @@ public final class ZealotController {
 		boolean shouldMove = !steer.pathBlocked()
 				&& (target == null || target.horizontalDist() > stopDist || !target.lineOfSight());
 		MoveWant airborneSafety = !player.onGround()
-				? ZealotSteering.computeAirborneSafetyMove(mc, moveYaw, player.getYRot())
+				? steering.computeAirborneSafetyMove(mc, moveYaw, player.getYRot())
 				: null;
 		if (airborneSafety != null) {
 			// Mid-air water/cliff brake overrides forward drift so Jump Boost arcs land back on dry ground!
-			input.apply(mc, airborneSafety);
+			input.apply(mc, airborneSafety, true);
 		} else if (shouldMove) {
-			MoveWant move = ZealotSteering.wasdForHeading(moveYaw, player.getYRot(), needsJump, allowSprint);
+			MoveWant move = ZealotSteering.wasdForHeading(
+					moveYaw, player.getYRot(), needsJump, allowSprint, input.lastMove());
 			input.apply(mc, move);
 			checkStuck(mc, player, target, shootable, pathYaw, now);
 		} else {
@@ -735,17 +739,51 @@ public final class ZealotController {
 		if (firstCastOnTargetMs < 0L) {
 			firstCastOnTargetMs = now;
 		}
-		// Humanized shortbow fire cadence matching replay (~250..300 ms around 250 ms server cooldown)
 		long baseCd = Math.max(150L, lastWeaponCooldownMs);
-		long jitter = -15L + random.nextInt(71); // -15..+55 ms
-		nextBowShotReadyMs = now + Math.max(170L, baseCd + jitter);
+		nextBowShotReadyMs = now + rollShortbowClickDelayMs(baseCd, random);
 		castsOnCurrentTarget++;
 		snapshotPendingTargets(target, sel, now, true);
 		stats.recordCast();
 		MacroLogger.get().detail(String.format(Locale.ROOT,
 				"ZEALOT_BOW_SHOT id=%d dist=%.1f cluster=%d yerr=%.1f perr=%.1f hp=%d",
 				target.entityId(), target.distance(), target.clusterSize(), yawErr, pitchErr, target.currentHp()));
+
+		// After landing 2 aimed shots on a non-Special mob, softly switch to the next live shootable pack
+		// instead of pumping extra wasted arrows during the ~450 ms ping+flight death confirmation delay!
+		if (target.type() != ZealotType.SPECIAL && castsOnCurrentTarget >= SHORTBOW_SOFT_SWITCH_SHOTS
+				&& hasOtherShootableTarget(sel.evaluated(), target.entityId(), activeWeaponRange(), now)) {
+			selector.softDeprioritize(target.entityId(), now, SHORTBOW_SOFT_SWITCH_MS);
+		}
 		return true;
+	}
+
+	private boolean hasOtherShootableTarget(List<Candidate> all, int excludeId, double activeRange, long now) {
+		for (Candidate c : all) {
+			if (c.entityId() == excludeId) continue;
+			if (!c.lineOfSight() || c.distance() > activeRange) continue;
+			if (selector.isIgnored(c.entityId(), now) || selector.isSoftDeprioritized(c.entityId(), now)) continue;
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Varied human-like left-click cadence for Shortbow firing:
+	 * ~35% quick taps (135..225 ms, naturally landing some clicks inside the 250 ms server cooldown like a human),
+	 * ~55% steady taps (230..295 ms), ~10% brief pauses (300..365 ms).
+	 */
+	static long rollShortbowClickDelayMs(long baseCooldownMs, Random rng) {
+		double scale = Math.max(0.6, baseCooldownMs / 250.0);
+		double u = rng.nextDouble();
+		long raw;
+		if (u < 0.35) {
+			raw = 135L + rng.nextInt(91); // 135..225 ms
+		} else if (u < 0.90) {
+			raw = 230L + rng.nextInt(66); // 230..295 ms
+		} else {
+			raw = 300L + rng.nextInt(66); // 300..365 ms
+		}
+		return Math.max(110L, Math.round(raw * scale));
 	}
 
 	private static boolean isCrosshairOnZealot(Minecraft mc, Candidate target, Selection sel) {
@@ -837,7 +875,8 @@ public final class ZealotController {
 		if (target.type() == ZealotType.SPECIAL) {
 			timedOut = (now - targetAcquiredAtMs) > SPECIAL_TARGET_TIMEOUT_MS;
 		} else if (targetInRangeAtMs >= 0) {
-			timedOut = (now - targetInRangeAtMs) > IN_RANGE_TIMEOUT_MS;
+			long inRangeLimit = shortbow ? SHORTBOW_IN_RANGE_TIMEOUT_MS : IN_RANGE_TIMEOUT_MS;
+			timedOut = (now - targetInRangeAtMs) > inRangeLimit;
 		} else {
 			timedOut = (now - targetAcquiredAtMs) > CHASE_TIMEOUT_MS;
 		}
@@ -996,7 +1035,7 @@ public final class ZealotController {
 				: player.getYRot();
 		double bestUpPitch = -84.0;
 		double bestUpClear = 0.0;
-		if (canWarpNow || waterEscape.isWarpingPhase()) {
+		if (canWarpNow || waterEscape.shouldKeepWarpSlot()) {
 			for (double testPitch : new double[] { -84.0, -78.0, -72.0 }) {
 				double clear = ZealotPathfinder.probeUpwardWarpClearance(mc.level, player, preferredYaw, testPitch, 10.0);
 				if (clear > bestUpClear) {
@@ -1029,7 +1068,7 @@ public final class ZealotController {
 
 		switch (out.action()) {
 			case NONE -> {
-				if (!waterEscape.isWarpingPhase() && player.getInventory().getSelectedSlot() != weaponSlotIdx) {
+				if (!waterEscape.shouldKeepWarpSlot() && player.getInventory().getSelectedSlot() != weaponSlotIdx) {
 					queuedSlot = weaponSlotIdx;
 				}
 			}
@@ -1081,7 +1120,7 @@ public final class ZealotController {
 		}
 
 		double speedDps = out.unclampedPitch()
-				? Math.max(settings.getTurnSpeedDps(), 280.0)
+				? Math.max(settings.getTurnSpeedDps(), 215.0 + random.nextInt(75))
 				: settings.getTurnSpeedDps();
 		if (out.unclampedPitch()) {
 			aim.applyToPlayerUnclampedPitch(mc, out.aimYaw(), out.aimPitch(), speedDps, settings.isMouseSteps());
@@ -1090,7 +1129,8 @@ public final class ZealotController {
 		}
 
 		if (out.moveActive()) {
-			input.apply(mc, ZealotSteering.wasdForHeading(out.moveYaw(), player.getYRot(), out.holdJump(), false));
+			input.apply(mc, ZealotSteering.wasdForHeading(
+					out.moveYaw(), player.getYRot(), out.holdJump(), false, input.lastMove()));
 		} else if (out.holdJump()) {
 			input.apply(mc, new MoveWant(false, false, false, false, false, true));
 		} else {
@@ -1110,7 +1150,7 @@ public final class ZealotController {
 			resetStuckBaseline(player, now);
 			return;
 		}
-		if (!isStuck(moved, now - stuckRefMs, horizCollisionTicks)) {
+		if (!isStuck(moved, now - stuckRefMs, horizCollisionTicks, player.onGround())) {
 			return;
 		}
 		// Never ignore a currently shootable target or a Special Zealot just because feet bumped a block.
@@ -1226,13 +1266,18 @@ public final class ZealotController {
 	}
 
 	static boolean isStuck(double movedMeters, long elapsedMs, int horizCollisionTicks) {
+		return isStuck(movedMeters, elapsedMs, horizCollisionTicks, true);
+	}
+
+	static boolean isStuck(double movedMeters, long elapsedMs, int horizCollisionTicks, boolean onGround) {
 		if (movedMeters >= STUCK_MIN_MOVE) {
 			return false;
 		}
 		if (horizCollisionTicks >= COLLISION_STUCK_TICKS && movedMeters < COLLISION_STUCK_MAX_MOVE) {
 			return true;
 		}
-		return elapsedMs >= STUCK_WINDOW_MS;
+		// Never declare time-based stuck while airborne (a single Jump Boost V leap lasts ~1.1 s > 850 ms).
+		return onGround && elapsedMs >= STUCK_WINDOW_MS;
 	}
 
 	static boolean shouldAbandonUnkillable(ZealotType type, int castsOnTarget, boolean damaged,
@@ -1245,9 +1290,10 @@ public final class ZealotController {
 		if (type == null || type == ZealotType.SPECIAL || damaged) {
 			return false;
 		}
+		// On DragSim, normal Zealot/Bruiser name HP stays at 100% until death — never falsely abandon
+		// shortbow targets for unchanged HP (rely on SHORTBOW_IN_RANGE_TIMEOUT_MS instead).
 		if (shortbowMode) {
-			return castsOnTarget >= MAX_UNDAMAGED_SHOTS_SHORTBOW
-					&& firstCastMs > 0L && (nowMs - firstCastMs) >= UNKILLABLE_SHORTBOW_WINDOW_MS;
+			return false;
 		}
 		return castsOnTarget >= MAX_UNDAMAGED_CASTS_NORMAL
 				&& (nowMs - lastCastMs) >= UNKILLABLE_CAST_SETTLE_MS;
