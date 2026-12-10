@@ -6,7 +6,7 @@
 
 **Fabric 26.1.2 Client QoL & Automation Mod for DragSim**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/gurenchang/DragSimQol/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Build)](https://github.com/gurenchang/DragSimQol/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/gurenchang/DragSimQol/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Build)](https://github.com/gurenchang/DragSimQol/actions/workflows/build.yml)
 [![Latest Release](https://img.shields.io/github/v/release/gurenchang/DragSimQol?style=for-the-badge&color=8b5cf6&label=Release)](https://github.com/gurenchang/DragSimQol/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/gurenchang/DragSimQol/total?style=for-the-badge&color=38bdf8&label=Downloads)](https://github.com/gurenchang/DragSimQol/releases)
 [![Minecraft](https://img.shields.io/badge/Minecraft-26.1.2-22c55e?style=for-the-badge)](https://fabricmc.net/)
